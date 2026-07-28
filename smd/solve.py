@@ -51,28 +51,64 @@ def topo_sort(mods: list[Mod], cfg: Config) -> list[Mod]:
     return [by_name[n] for n in out]
 
 
-def priority(mod: Mod, diag: Diagnosis) -> float:
+# Signals a playset's `weights` config may name. An unknown key is a typo,
+# not an intentional no-op -- it must fail loudly (see priority()).
+_SIGNALS = frozenset({
+    "override_ratio", "files_added", "overrides_vanilla", "overrides_mod",
+    "replace_path_count", "dependent_count", "fatal_count",
+    "stale_version", "stale_patch",
+})
+
+
+def _raw_signal(diag: Diagnosis, name: str) -> float:
+    """The un-normalized value of one named signal for one diagnosis."""
+    if name == "override_ratio":
+        touched = diag.files_added + diag.overrides_vanilla + diag.overrides_mod
+        return (diag.overrides_vanilla + diag.overrides_mod) / max(1, touched)
+    if name == "fatal_count":
+        return float(len(diag.fatal))
+    if name == "stale_version":
+        return 1.0 if diag.stale_version else 0.0
+    if name == "stale_patch":
+        return 1.0 if diag.stale_patch else 0.0
+    # files_added, overrides_vanilla, overrides_mod, replace_path_count,
+    # dependent_count are plain int fields on Diagnosis, same name.
+    return float(getattr(diag, name))
+
+
+def priority(mod: Mod, diag: Diagnosis, cfg: Config, population: list[Diagnosis]) -> float:
     """Higher = more worth keeping. The lowest scorer is sacrificed first.
 
     Called only for mods implicated in a FATAL reference and not protected as
     anchors. Whatever this returns decides which of your mods dies.
 
-    Signals available on `mod`:
-        mod.supported_version   str | None  e.g. "v4.4.*", "3.0.*", None
-        mod.dependencies        tuple[str, ...]
-        mod.tags                tuple[str, ...]
-        mod.is_archive          bool
+    score = sum(weight_i * normalized_signal_i), weights from cfg.weights
+    (per-playset config -- see config/smd.json). Each signal is min-max
+    scaled to [0, 1] across `population` (the Diagnosis objects for the
+    round's eligible candidates), because normalization is relative to what
+    is actually being compared. A degenerate range (population of one, or
+    every candidate tied on that signal) maps to 0.0 -- a signal that does
+    not discriminate must not influence the ranking, and must never divide
+    by zero.
 
-    Signals available on `diag`:
-        diag.stale_version      bool  declared major below the game's major
-        diag.stale_patch        bool  declares dependencies, none installed
-        diag.orphaned_deps      tuple[str, ...]
-        diag.dependent_count    int   how many enabled mods name this one
-        diag.fatal              tuple[DanglingRef, ...]
+    An unknown key in cfg.weights is an error: a typo'd weight name must
+    fail loudly rather than silently do nothing.
     """
-    raise NotImplementedError(
-        "priority() is authored by the user — see the plan, Task 11"
-    )
+    unknown = set(cfg.weights) - _SIGNALS
+    if unknown:
+        raise ValueError(
+            f"unknown weight signal(s) {sorted(unknown)}; "
+            f"valid signals are {sorted(_SIGNALS)}"
+        )
+
+    score = 0.0
+    for name, weight in cfg.weights.items():
+        values = [_raw_signal(d, name) for d in population]
+        lo, hi = min(values), max(values)
+        target = _raw_signal(diag, name)
+        normalized = 0.0 if hi == lo else (target - lo) / (hi - lo)
+        score += weight * normalized
+    return score
 
 
 def repair(mods: list[Mod], cfg: Config) -> Plan:
@@ -157,8 +193,10 @@ def repair(mods: list[Mod], cfg: Config) -> Plan:
                         enabled=tuple(enabled_extra),
                         disabled=tuple(disabled), rationale=rationale)
 
+        elig_diags = [report.per_mod[m.name] for m in eligible]
         victim = min(eligible,
-                     key=lambda m: (priority(m, report.per_mod[m.name]), m.name))
+                     key=lambda m: (priority(m, report.per_mod[m.name], cfg, elig_diags),
+                                     m.name))
         keys = sorted({d.key for d in report.fatal if d.provider == victim.name})
         rationale[victim.name] = (
             "disabled: provides files with undefined technology references "

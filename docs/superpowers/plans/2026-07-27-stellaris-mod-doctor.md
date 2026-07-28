@@ -2521,6 +2521,49 @@ test those:
 
 ---
 
+### Task 11D: enable-closure + cached definition index
+
+**Added after the first end-to-end live run**, which disabled `Expanded Starbases` —
+the exact outcome the enable path existed to prevent.
+
+**What went wrong.** The greedy loop accepted an enable only if it strictly reduced the
+fatal count. Enabling `Expanded Governments` fixed the 2 agrarian keys but introduced 6
+of its own (13 -> 16), so it reverted and fell back to disabling. But 5 of those 6 are
+supplied by `Real Space - New Frontiers`, which the user also owns. One-step lookahead
+cannot see through a local dip.
+
+**Measured closure** (prototype, `index built: 64058 keys from 367 mods in 21.4s`):
+
+```
+round 1: enabled=50 fatal=13 keys=7  -> add Expanded Governments, Acquisition of Technology
+round 2: enabled=52 fatal=14 keys=10 -> add Real Space - New Frontiers, Real Space - Planetary Exploration
+round 3: enabled=54 fatal=8  keys=5  -> add []            (fixpoint)
+```
+
+Greedy: enable 1, disable 3, 1 key unresolved. Closure: enable 4, disable 0, 5 unresolved.
+
+**Two changes.**
+
+1. **`build_definition_index(mods) -> dict[str, list[str]]`** in `smd/candidates.py`:
+   key -> names of not-enabled mods defining it, built ONCE (~21s). `find_enable_candidates`
+   gains `index=None` and uses it when supplied. This is the caching fix: the old loop
+   re-scanned ~367 mods every round, so cost was `rounds x 35s`.
+
+2. **`repair()` becomes two-phase.** Phase 1 is a monotone enable-closure to fixpoint:
+   each round, add every not-live mod supplying a currently-missing key; stop when a
+   round adds nothing. Each mod enters at most once, so it terminates. The
+   revert-if-worse guard is REMOVED — traversing a locally-worse state is the point.
+   Phase 2 is the existing disable loop over whatever fatal references remain.
+
+   Bounded by `max_enables` (config, default 25) so a runaway closure cannot silently
+   activate half the library; on reaching the bound it stops and reports.
+
+**Why a fixpoint rather than deeper greedy:** "did the count drop this round" is a claim
+about a step. "here is a reachable state where nothing further can be added" is a claim
+about a destination, and it is the one that is actually checkable.
+
+---
+
 ### Task 12: apply — backup, write, revert
 
 **Files:**

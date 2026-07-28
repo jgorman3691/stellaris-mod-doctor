@@ -18,12 +18,13 @@ def mk(tmp, name, files, deps=(), supported="v4.4.*"):
                replace_paths=(), tags=(), position=0, enabled=True)
 
 
-def cfg_for(tmp, anchors=frozenset()):
+def cfg_for(tmp, anchors=frozenset(), weights=None):
     game = tmp / "game"
     game.mkdir(exist_ok=True)
     return Config(user_dir=tmp, game_dir=game, playset_id="x", game_version="4.4.6",
                   anchors=anchors, fatal_fields=("prerequisites",),
-                  fatal_scalar_fields=("technology",))
+                  fatal_scalar_fields=("technology",),
+                  weights=weights if weights is not None else {})
 
 
 def test_clean_playset_disables_nothing(tmp_path):
@@ -77,13 +78,14 @@ def test_rationale_names_the_offending_key(tmp_path):
     assert "tech_ghost" in plan.rationale["Bad"]
 
 
-def test_priority_is_user_authored_and_must_be_implemented():
-    """Guard: this test fails until the user writes priority(). That is intended."""
+def test_priority_is_generic_and_returns_a_number(tmp_path):
+    """priority() is now generic code reading weights over normalized signals."""
     m = Mod(mod_id="i", descriptor="d", name="n", path="/tmp", archive=None,
             supported_version="v4.4.*", dependencies=(), replace_paths=(),
             tags=(), position=0, enabled=True)
     d = Diagnosis(mod_name="n")
-    assert isinstance(priority(m, d), (int, float))
+    cfg = cfg_for(tmp_path, weights={"files_added": 1.0, "fatal_count": -1.0})
+    assert isinstance(priority(m, d, cfg, [d]), (int, float))
 
 
 def test_enabling_is_preferred_over_disabling(tmp_path):
@@ -127,3 +129,75 @@ def test_disabled_mods_are_not_merged_into_the_working_set(tmp_path):
     assert plan.disabled == (), "the disabled mod's broken reference must not be seen"
     assert plan.enabled == ()
     assert set(plan.order) == {"Live"}
+
+
+# --- priority(): normalization and weight semantics --------------------------
+
+def _diag(name, **kw):
+    return Diagnosis(mod_name=name, **kw)
+
+
+def test_unknown_weight_key_raises(tmp_path):
+    m = Mod(mod_id="i", descriptor="d", name="n", path="/tmp", archive=None,
+            supported_version="v4.4.*", dependencies=(), replace_paths=(),
+            tags=(), position=0, enabled=True)
+    d = _diag("n")
+    cfg = cfg_for(tmp_path, weights={"not_a_real_signal": 1.0})
+    with pytest.raises(ValueError):
+        priority(m, d, cfg, [d])
+
+
+def test_candidates_differing_only_in_files_added_rank_by_it(tmp_path):
+    m_lo = Mod(mod_id="lo", descriptor="d", name="Lo", path="/tmp", archive=None,
+               supported_version="v4.4.*", dependencies=(), replace_paths=(),
+               tags=(), position=0, enabled=True)
+    m_hi = Mod(mod_id="hi", descriptor="d", name="Hi", path="/tmp", archive=None,
+               supported_version="v4.4.*", dependencies=(), replace_paths=(),
+               tags=(), position=0, enabled=True)
+    d_lo = _diag("Lo", files_added=1)
+    d_hi = _diag("Hi", files_added=100)
+    pop = [d_lo, d_hi]
+
+    cfg = cfg_for(tmp_path, weights={"files_added": 1.0})
+    p_lo = priority(m_lo, d_lo, cfg, pop)
+    p_hi = priority(m_hi, d_hi, cfg, pop)
+    assert p_hi > p_lo
+
+    cfg_zero = cfg_for(tmp_path, weights={"files_added": 0.0})
+    assert priority(m_lo, d_lo, cfg_zero, pop) == priority(m_hi, d_hi, cfg_zero, pop)
+
+    cfg_neg = cfg_for(tmp_path, weights={"files_added": -1.0})
+    p_lo_neg = priority(m_lo, d_lo, cfg_neg, pop)
+    p_hi_neg = priority(m_hi, d_hi, cfg_neg, pop)
+    assert p_hi_neg < p_lo_neg, "flipping the weight's sign must reverse the order"
+
+
+def test_single_candidate_population_no_div_by_zero(tmp_path):
+    m = Mod(mod_id="i", descriptor="d", name="Solo", path="/tmp", archive=None,
+            supported_version="v4.4.*", dependencies=(), replace_paths=(),
+            tags=(), position=0, enabled=True)
+    d = _diag("Solo", files_added=42, overrides_vanilla=3, overrides_mod=2,
+              replace_path_count=1, dependent_count=2)
+    cfg = cfg_for(tmp_path, weights={
+        "override_ratio": -3.0, "files_added": 1.0, "dependent_count": 1.5,
+        "fatal_count": -1.0, "stale_version": -2.0, "stale_patch": -2.0,
+        "overrides_vanilla": 0.0, "overrides_mod": 0.0, "replace_path_count": -1.0,
+    })
+    score = priority(m, d, cfg, [d])
+    assert score == 0.0
+    assert isinstance(score, float)
+
+
+def test_degenerate_signal_contributes_zero_even_with_nonzero_weight(tmp_path):
+    """Every candidate tied on a signal -> that signal must not sway the score."""
+    m1 = Mod(mod_id="1", descriptor="d", name="A", path="/tmp", archive=None,
+             supported_version="v4.4.*", dependencies=(), replace_paths=(),
+             tags=(), position=0, enabled=True)
+    m2 = Mod(mod_id="2", descriptor="d", name="B", path="/tmp", archive=None,
+             supported_version="v4.4.*", dependencies=(), replace_paths=(),
+             tags=(), position=0, enabled=True)
+    d1 = _diag("A", stale_version=True)
+    d2 = _diag("B", stale_version=True)
+    cfg = cfg_for(tmp_path, weights={"stale_version": -2.0})
+    assert priority(m1, d1, cfg, [d1, d2]) == 0.0
+    assert priority(m2, d2, cfg, [d1, d2]) == 0.0

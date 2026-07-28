@@ -1,24 +1,70 @@
 {
   "user_dir": "/home/jx-creator/.local/share/Paradox Interactive/Stellaris",
   "game_dir": "/home/jx-creator/.local/share/Steam/steamapps/common/Stellaris",
-  "playset_id": "bc8f26b7-dafc-4586-989b-9d1d7cf0e0a4",
   "game_version": "4.4.6",
-  "anchors": [
-    "Gigastructural Engineering & More (4.4)",
-    "Real Space 4.0",
-    "Real Space - System Scale",
-    "Real Space - Ships in Scaling",
-    "Real Space - New Arcologies",
-    "Real Space - All Unique Systems",
-    "Planetary Diversity - Planet View",
-    "Planetary Diversity - Gaia Worlds",
-    "Planetary Diversity - Ascension Worlds"
-  ],
   "fatal_fields": [
     "prerequisites"
   ],
   "fatal_scalar_fields": [
     "has_technology",
     "technology"
-  ]
+  ],
+  "active_playset": "Modded Initial",
+  "playsets": {
+    "Modded Initial": {
+      "id": "bc8f26b7-dafc-4586-989b-9d1d7cf0e0a4",
+      "anchors": [
+        "Gigastructural Engineering & More (4.4)",
+        "Real Space 4.0",
+        "Real Space - System Scale",
+        "Real Space - Ships in Scaling",
+        "Real Space - New Arcologies",
+        "Real Space - All Unique Systems",
+        "Planetary Diversity - Planet View",
+        "Planetary Diversity - Gaia Worlds",
+        "Planetary Diversity - Ascension Worlds"
+      ],
+      "weights": {
+        "override_ratio": -3.0,
+        "stale_version": -2.0,
+        "stale_patch": -2.0,
+        "fatal_count": -1.0,
+        "dependent_count": 1.5,
+        "files_added": 1.0,
+        "overrides_vanilla": 0.0,
+        "overrides_mod": 0.0,
+        "replace_path_count": 0.0
+      }
+    },
+    "Modded Secondary": {
+      "id": "960eb862-ec8e-4938-b4d8-b079769830b0",
+      "anchors": [],
+      "weights": {
+        "override_ratio": -4.0,
+        "stale_version": -5.0,
+        "stale_patch": -3.0,
+        "fatal_count": -1.0,
+        "dependent_count": 1.0,
+        "files_added": 0.2,
+        "overrides_vanilla": 0.0,
+        "overrides_mod": 0.0,
+        "replace_path_count": -1.0
+      }
+    },
+    "Initial New playset": {
+      "id": "4c02f3f9-4692-4dc5-939b-0e426d2bab39",
+      "anchors": [],
+      "weights": {
+        "override_ratio": -3.0,
+        "stale_version": -2.0,
+        "stale_patch": -2.0,
+        "fatal_count": -1.0,
+        "dependent_count": 1.5,
+        "files_added": 1.0,
+        "overrides_vanilla": 0.0,
+        "overrides_mod": 0.0,
+        "replace_path_count": 0.0
+      }
+    }
+  }
 }
