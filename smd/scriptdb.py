@@ -11,7 +11,7 @@ import re
 
 from .config import Config
 
-# NOTE: do NOT add a line-anchored definition regex here. `_depth_zero_definitions`
+# NOTE: do NOT add a line-anchored definition regex here. `definitions_in_text`
 # below deliberately uses an UNANCHORED finditer that tracks brace depth. That is
 # what makes a UTF-8 BOM harmless: the BOM sits before the first identifier and
 # never participates in the match. A `^`-anchored pattern would silently drop the
@@ -47,8 +47,12 @@ def strip_comments(text: str) -> str:
     return "".join(out)
 
 
-def _depth_zero_definitions(text: str) -> list[str]:
-    """Top-level keys only: a `key = {` occurring at brace depth 0."""
+def definitions_in_text(text: str) -> list[str]:
+    """Top-level keys only: a `key = {` occurring at brace depth 0.
+
+    Deliberately UNANCHORED (see the note at the top of this module) so a
+    UTF-8 BOM cannot hide the first definition in a file.
+    """
     keys = []
     depth = 0
     for m in re.finditer(r'([A-Za-z_][\w.\-]*)\s*=\s*\{|\{|\}', text):
@@ -98,7 +102,7 @@ def scan_definitions(overlay) -> dict[str, str]:
         if not rel.startswith("common/") or rel.startswith(_INLINE_SCRIPTS):
             continue
         text = strip_comments(overlay.read(rel))
-        for key in _depth_zero_definitions(text):
+        for key in definitions_in_text(text):
             defs.setdefault(key, overlay.winner(rel))
     return defs
 
