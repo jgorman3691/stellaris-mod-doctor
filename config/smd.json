@@ -1,0 +1,19 @@
+{
+  "user_dir": "/home/jx-creator/.local/share/Paradox Interactive/Stellaris",
+  "game_dir": "/home/jx-creator/.local/share/Steam/steamapps/common/Stellaris",
+  "playset_id": "bc8f26b7-dafc-4586-989b-9d1d7cf0e0a4",
+  "game_version": "4.4.6",
+  "anchors": [
+    "Gigastructural Engineering & More (4.4)",
+    "Real Space 4.0",
+    "Real Space - System Scale",
+    "Real Space - Ships in Scaling",
+    "Real Space - New Arcologies",
+    "Real Space - All Unique Systems",
+    "Planetary Diversity - Planet View",
+    "Planetary Diversity - Gaia Worlds",
+    "Planetary Diversity - Ascension Worlds"
+  ],
+  "fatal_fields": ["prerequisites"],
+  "fatal_scalar_fields": ["technology"]
+}
