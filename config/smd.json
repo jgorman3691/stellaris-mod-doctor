@@ -9,6 +9,7 @@
     "has_technology",
     "technology"
   ],
+  "max_enables": 25,
   "active_playset": "Modded Initial",
   "playsets": {
     "Modded Initial": {

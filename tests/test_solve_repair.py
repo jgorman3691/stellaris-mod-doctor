@@ -18,13 +18,14 @@ def mk(tmp, name, files, deps=(), supported="v4.4.*"):
                replace_paths=(), tags=(), position=0, enabled=True)
 
 
-def cfg_for(tmp, anchors=frozenset(), weights=None):
+def cfg_for(tmp, anchors=frozenset(), weights=None, max_enables=25):
     game = tmp / "game"
     game.mkdir(exist_ok=True)
     return Config(user_dir=tmp, game_dir=game, playset_id="x", game_version="4.4.6",
                   anchors=anchors, fatal_fields=("prerequisites",),
                   fatal_scalar_fields=("technology",),
-                  weights=weights if weights is not None else {})
+                  weights=weights if weights is not None else {},
+                  max_enables=max_enables)
 
 
 def test_clean_playset_disables_nothing(tmp_path):
@@ -102,20 +103,24 @@ def test_enabling_is_preferred_over_disabling(tmp_path):
     assert "Definer" in plan.order
 
 
-def test_enable_that_does_not_help_is_reverted_and_not_retried(tmp_path):
-    """A candidate that fails to reduce the fatal count must not be kept,
-    and must not be reconsidered — that is what bounds the loop."""
+def test_enable_that_locally_worsens_is_still_taken_by_the_closure(tmp_path):
+    """REWRITTEN for 11D: the revert-if-worse guard is gone. A candidate that
+    fixes one key but drags in new undefined ones is still enabled by the
+    closure -- traversing a locally-worse state is the point. Nothing else in
+    the library supplies the new keys, so phase 2 ends up disabling the mod
+    that introduced them, but `Definer` must still appear in plan.enabled:
+    the closure attempted it."""
     cfg = cfg_for(tmp_path)
     referencer = mk(tmp_path, "Referencer",
                     {"common/b/b.txt": "x = { prerequisites = { tech_x } }\n"})
-    # Defines tech_x but drags in a NEW undefined key, so fatal count does not drop.
+    # Defines tech_x but drags in a NEW undefined key nothing else supplies.
     definer = mk(tmp_path, "Definer",
                  {"common/technology/t.txt": "tech_x = {}\n",
                   "common/c/c.txt": "y = { prerequisites = { tech_worse tech_worse2 } }\n"})
     definer = replace(definer, enabled=False)
     plan = repair([referencer, definer], cfg)
-    assert "Definer" not in plan.enabled
-    assert any("did not reduce" in v for v in plan.rationale.values())
+    assert "Definer" in plan.enabled
+    assert not any("did not reduce" in v for v in plan.rationale.values())
 
 
 def test_disabled_mods_are_not_merged_into_the_working_set(tmp_path):
@@ -186,6 +191,64 @@ def test_single_candidate_population_no_div_by_zero(tmp_path):
     score = priority(m, d, cfg, [d])
     assert score == 0.0
     assert isinstance(score, float)
+
+
+def test_closure_traverses_locally_worse_state(tmp_path):
+    """The 11D motivating case, minimized: A references k1. Enabling B defines
+    k1 but references k2 and k3 -- a strictly worse fatal count than before B
+    was enabled. Enabling C defines both k2 and k3. A one-step greedy guard
+    would have rejected B (fatal count went up); the closure must enable both
+    B and C, and disable nothing."""
+    cfg = cfg_for(tmp_path)
+    a = mk(tmp_path, "A", {"common/b/b.txt": "x = { prerequisites = { k1 } }\n"})
+    b = mk(tmp_path, "B",
+           {"common/technology/b.txt": "k1 = {}\n",
+            "common/c/c.txt": "y = { prerequisites = { k2 k3 } }\n"})
+    b = replace(b, enabled=False)
+    c = mk(tmp_path, "C", {"common/technology/c.txt": "k2 = {}\nk3 = {}\n"})
+    c = replace(c, enabled=False)
+
+    plan = repair([a, b, c], cfg)
+    assert sorted(plan.enabled) == ["B", "C"]
+    assert plan.disabled == ()
+
+
+def test_closure_terminates_and_leaves_remainder_for_phase_two(tmp_path):
+    """No mod in the library defines the missing key, so the closure adds
+    nothing in round 1 and phase 2's disable loop handles it -- same outcome
+    as before 11D for the case with no enable candidate at all."""
+    cfg = cfg_for(tmp_path)
+    mods = [mk(tmp_path, "Good", {"common/technology/t.txt": "tech_a = {}\n"}),
+            mk(tmp_path, "Bad", {"common/b/b.txt": "x = { prerequisites = { tech_ghost } }\n"})]
+    plan = repair(mods, cfg)
+    assert plan.enabled == ()
+    assert plan.disabled == ("Bad",)
+
+
+def test_max_enables_stops_the_closure_and_records_the_bound(tmp_path):
+    """A chain of three enable-worthy candidates (B -> C -> D) with
+    max_enables=2: the closure enables B then C, and when D would push the
+    total to 3 it stops instead, recording __enable_bound__ rather than
+    silently enabling half the library."""
+    cfg = cfg_for(tmp_path, max_enables=2)
+
+    a = mk(tmp_path, "A", {"common/b/b.txt": "x = { prerequisites = { k1 } }\n"})
+    b = mk(tmp_path, "B",
+           {"common/technology/b.txt": "k1 = {}\n",
+            "common/c/c.txt": "y = { prerequisites = { k2 } }\n"})
+    b = replace(b, enabled=False)
+    c = mk(tmp_path, "C",
+           {"common/technology/c.txt": "k2 = {}\n",
+            "common/d/d.txt": "z = { prerequisites = { k3 } }\n"})
+    c = replace(c, enabled=False)
+    d = mk(tmp_path, "D", {"common/technology/d.txt": "k3 = {}\n"})
+    d = replace(d, enabled=False)
+
+    plan = repair([a, b, c, d], cfg)
+    assert "D" not in plan.enabled
+    assert "__enable_bound__" in plan.rationale
+    assert "2" in plan.rationale["__enable_bound__"]
+    assert "B" in plan.enabled and "C" in plan.enabled
 
 
 def test_degenerate_signal_contributes_zero_even_with_nonzero_weight(tmp_path):

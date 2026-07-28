@@ -1,5 +1,5 @@
 from smd.model import Mod
-from smd.candidates import find_enable_candidates
+from smd.candidates import build_definition_index, find_enable_candidates
 
 
 def mk(tmp, name, files, enabled):
@@ -55,3 +55,36 @@ def test_commented_out_definition_is_not_a_candidate(tmp_path):
     mods = [mk(tmp_path, "Definer",
                {"common/technology/t.txt": "# tech_x = {}\n"}, False)]
     assert find_enable_candidates({"tech_x"}, mods) == {}
+
+
+# --- build_definition_index --------------------------------------------------
+
+def test_build_definition_index_maps_keys_to_not_enabled_definers(tmp_path):
+    mods = [mk(tmp_path, "Enabled", {"common/technology/e.txt": "tech_e = {}\n"}, True),
+            mk(tmp_path, "Disabled", {"common/technology/d.txt": "tech_d = {}\n"}, False)]
+    index = build_definition_index(mods)
+    assert index == {"tech_d": ["Disabled"]}
+
+
+def test_build_definition_index_skips_inline_scripts(tmp_path):
+    mods = [mk(tmp_path, "Definer",
+               {"common/inline_scripts/t.txt": "tech_x = {}\n"}, False)]
+    assert build_definition_index(mods) == {}
+
+
+def test_build_definition_index_skips_commented_definitions(tmp_path):
+    mods = [mk(tmp_path, "Definer",
+               {"common/technology/t.txt": "# tech_x = {}\n"}, False)]
+    assert build_definition_index(mods) == {}
+
+
+def test_find_enable_candidates_with_prebuilt_index_matches_no_index(tmp_path):
+    mods = [mk(tmp_path, "Referencer", {}, True),
+            mk(tmp_path, "A", {"common/technology/a.txt": "tech_x = {}\n"}, False),
+            mk(tmp_path, "B", {"common/technology/b.txt": "tech_x = {}\ntech_y = {}\n"}, False)]
+    missing = {"tech_x", "tech_y"}
+    without_index = find_enable_candidates(missing, mods)
+    index = build_definition_index(mods)
+    with_index = find_enable_candidates(missing, mods, index=index)
+    assert with_index == without_index
+    assert with_index == {"tech_x": ["A", "B"], "tech_y": ["B"]}

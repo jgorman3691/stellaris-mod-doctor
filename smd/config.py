@@ -19,6 +19,7 @@ class Config:
     fatal_scalar_fields: tuple[str, ...]
     weights: dict[str, float] = field(default_factory=dict)
     playset_name: str = ""
+    max_enables: int = 25
 
     @property
     def descriptor_dir(self) -> Path:
@@ -80,4 +81,5 @@ def load_config(path: Path | None = None, playset: str | None = None) -> Config:
         fatal_scalar_fields=tuple(raw["fatal_scalar_fields"]),
         weights=dict(weights),
         playset_name=playset_name,
+        max_enables=int(raw.get("max_enables", 25)),
     )
