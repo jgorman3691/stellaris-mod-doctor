@@ -77,6 +77,7 @@ distinction is the core value of the tool.
 | Anchors | Gigastructural Engineering & More; Real Space (4.0, System Scale, Ships in Scaling, New Arcologies, All Unique Systems); Planetary Diversity (Planet View, Gaia Worlds, Ascension Worlds) | User elected. **ACOT is explicitly not an anchor** |
 | FATAL rule | **Start narrow** — technology prereq graph only | Derived from one stack trace; widen when a new crash proves a new database, not by guess |
 | `replace_path` | **Model it** | User elected. See §6.2 for the evidence caveat |
+| Mutual exclusion | **Deferred to v2** | User elected. Report-only, unpredictable false-positive rate; earns nothing until the repair loop is proven |
 | Write target | sqlite `playsets_mods`, then `dlc_load.json` | See §3.2 |
 
 ---
@@ -224,7 +225,6 @@ Cross-references definitions against references and emits verdicts.
 | `STALE_VERSION` | `supported_version` major < game major | Warning; informs `priority()` |
 | `STALE_PATCH` | Every declared dependency is unresolvable (§3.4) | Warning; informs `priority()` |
 | `ORPHANED_PATCH` | Declared dependency resolves to an installed but *disabled* mod | Warning |
-| `MUTUAL_EXCLUSION` | Multiple mods claim the same overhaul role | Reported for human review |
 
 ```python
 @dataclass(frozen=True)
@@ -237,11 +237,10 @@ class Diagnosis:
     dependent_count: int                # enabled mods naming this one
 ```
 
-`MUTUAL_EXCLUSION` is detected structurally, not by a hardcoded list: mods that define
-overlapping sets of the same top-level keys in the same `common/` subsystem are
-candidates. On the live set this should surface the four simultaneously-enabled
-tradition overhauls (*Lots of Traditions*, *Plentiful Traditions*, *More Traditions*,
-*A Lot of Traditions – Silly Version*).
+Mutual-exclusion detection (identifying that several mods claim the same overhaul role,
+e.g. the four tradition overhauls currently enabled together) is **deferred out of v1** —
+see §7. Its false-positive rate cannot be predicted before the core loop runs, and it is
+report-only, so it earns nothing until the loop is proven.
 
 ### 4.5 `solve.py` — Orderer and pruner
 
@@ -353,6 +352,11 @@ Each unit is tested against a small fixture tree, independently of the others.
 
 ## 7. Explicit non-goals
 
+- **Mutual-exclusion detection is deferred to v2.** Identifying that several mods claim
+  the same overhaul role is report-only and has an unknown false-positive rate; it is
+  not built until the repair loop is proven against the live playset. The four
+  simultaneously-enabled tradition overhauls therefore remain a known, unreported
+  condition in v1 — they are not implicated in the current crash.
 - Not a Clausewitz parser. Targeted scanning only (§4.3).
 - Does not download, update, or unsubscribe mods.
 - Does not edit mod content or generate compatibility patches.
