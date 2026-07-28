@@ -225,8 +225,49 @@ is a prime dangling-reference source. `nuked` is reported prominently.
 Clausewitz parser** — a targeted scanner over the key classes that can crash.
 
 - **Definitions:** `^\s*(\w+)\s*=\s*\{` at brace depth 0 within `common/**/*.txt`.
-- **References (narrow set, per §2 FATAL rule):** the contents of `prerequisites = {...}`,
-  and scalar `technology = X` / `unlocks = {...}` fields, wherever they appear.
+- **References (narrow set, per §2 FATAL rule):** scalar `has_technology = X` and
+  `technology = X`, plus the contents of `prerequisites = { ... }`.
+
+**CORRECTION (made during Task 8, from live evidence).** The original spec listed only
+`prerequisites` and `technology`. That was wrong. The game's `error.log` names the exact
+file and line of each failed resolution, and for the crash under investigation those
+lines are:
+
+```
+common/starbase_buildings/00_orbital_ring_buildings.txt line 549:
+        has_technology = tech_agrarian_goods
+```
+
+The fatal construct is **`has_technology`**. The original rule found **0 of the 3** keys
+named in the crash log; the corrected rule finds **3 of 3**. The stack trace identified
+the right database; it did not identify the syntax, and the syntax had to be read off the
+error log.
+
+Three parsing rules are required alongside it, all of which exist to prevent
+false FATALs — the failure mode that would disable innocent mods:
+
+1. **`prerequisites` blocks must be extracted with balanced-brace matching**, not a lazy
+   `\{(.*?)\}`. A nested `OR = { has_technology = tech_a }` truncates at the first `}`
+   and yields the tokens `OR`, `has_technology`, `yes`, `always`, `tier` as if they were
+   technology keys.
+2. **Within a block, only identifiers used as VALUES count** — a token followed by `=` is
+   a key, not a reference. Boolean literals `yes`/`no` are excluded.
+3. **`common/inline_scripts/` is skipped, and any identifier adjacent to `$` is
+   discarded.** Stellaris inline scripts are templates with `$PARAM$` placeholders
+   resolved at load time; scanning them produces phantom keys such as `PREREQUISITES`,
+   `TIER`, and truncated stems like `tech_weaver_bio_evasion_`.
+
+Measured effect on the live 50-mod playset:
+
+| | Original rule | Corrected rule |
+|---|---|---|
+| references scanned | 9,589 | 16,626 |
+| undefined (distinct) | 18 | 8 |
+| crash-log keys found | 0 of 3 | 3 of 3 |
+| junk keys | 15 | 1 |
+
+Under the original rule the repair loop would have disabled `Extra Ship Components NEXT`
+over a `$PREREQUISITES$` template placeholder while leaving the actual crash in place.
 
 Comment stripping (`#` to end of line, outside quotes) is required; Stellaris script is
 comment-heavy and naive scanning produces false definitions.

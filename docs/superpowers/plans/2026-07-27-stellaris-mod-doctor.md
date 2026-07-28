@@ -133,7 +133,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'smd.config'`
     "Planetary Diversity - Ascension Worlds"
   ],
   "fatal_fields": ["prerequisites"],
-  "fatal_scalar_fields": ["technology"]
+  "fatal_scalar_fields": ["has_technology", "technology"]
 }
 ```
 
