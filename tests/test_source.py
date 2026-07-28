@@ -65,3 +65,26 @@ def test_vanilla_source_reads_the_game_directory():
     src = open_vanilla("/home/jx-creator/.local/share/Steam/steamapps/common/Stellaris")
     files = src.files()
     assert any(f.startswith("common/technology/") for f in files)
+
+
+def test_bom_is_stripped_from_file_content(tmp_path):
+    """84 vanilla files and 5 of the user's enabled mods ship a UTF-8 BOM.
+    A leading \\ufeff would corrupt the first key any downstream scanner reads."""
+    (tmp_path / "common").mkdir()
+    (tmp_path / "common" / "t.txt").write_bytes(
+        b"\xef\xbb\xbftech_alpha = {}\n")
+    text = open_source(make_mod(path=str(tmp_path))).read("common/t.txt")
+    assert not text.startswith("﻿")
+    assert text.startswith("tech_alpha")
+
+
+def test_uppercase_txt_extension_is_found(tmp_path):
+    """A live subscribed mod ships common/scripted_effects/11_galactic_tax.TXT.
+    Case-sensitive matching drops it silently -- the under-reporting failure
+    this unit exists to prevent."""
+    (tmp_path / "common").mkdir()
+    (tmp_path / "common" / "UPPER.TXT").write_text("tech_beta = {}\n")
+    (tmp_path / "common" / "mixed.Txt").write_text("tech_gamma = {}\n")
+    files = open_source(make_mod(path=str(tmp_path))).files()
+    assert "common/UPPER.TXT" in files
+    assert "common/mixed.Txt" in files

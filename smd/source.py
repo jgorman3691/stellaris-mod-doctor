@@ -12,7 +12,7 @@ INTERESTING_ROOTS = ("common/", "events/", "localisation/")
 
 
 def _interesting(rel: str) -> bool:
-    return rel.startswith(INTERESTING_ROOTS) and rel.endswith(".txt")
+    return rel.startswith(INTERESTING_ROOTS) and rel.lower().endswith(".txt")
 
 
 class ModSource:
@@ -31,7 +31,7 @@ class _DirSource(ModSource):
         if not self.root.is_dir():
             return []
         out = []
-        for p in self.root.rglob("*.txt"):
+        for p in self.root.rglob("*"):
             if not p.is_file():
                 continue
             rel = p.relative_to(self.root).as_posix()
@@ -40,7 +40,7 @@ class _DirSource(ModSource):
         return sorted(out)
 
     def read(self, relpath: str) -> str:
-        return (self.root / relpath).read_text(encoding="utf-8", errors="replace")
+        return (self.root / relpath).read_text(encoding="utf-8-sig", errors="replace")
 
 
 class _ZipSource(ModSource):
@@ -58,7 +58,7 @@ class _ZipSource(ModSource):
 
     def read(self, relpath: str) -> str:
         with zipfile.ZipFile(self.archive) as zf:
-            return zf.read(relpath).decode("utf-8", errors="replace")
+            return zf.read(relpath).decode("utf-8-sig", errors="replace")
 
 
 class _EmptySource(ModSource):
