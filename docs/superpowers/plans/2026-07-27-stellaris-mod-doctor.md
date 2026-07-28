@@ -2402,6 +2402,125 @@ git commit -m "feat: repair loop with user-authored priority function"
 
 ---
 
+### Task 11B: per-playset priority weights
+
+**Added mid-execution, by ruling.** The anchor list was config (OR-4) while `priority()`
+was hand-written Python. Both are taste decisions; there was no principled reason to
+split them. And a playset is already a declaration of intent — the user has three
+(`Initial New playset` 191 rows, `Modded Initial` 175 active, `Modded Secondary` 175),
+which can legitimately want different sacrifice rules.
+
+`priority()` becomes generic code reading **weights over normalized signals**, with the
+weights living per playset in config.
+
+**Config shape.** `config/smd.json` gains a `playsets` map; `active_playset` selects one.
+
+```json
+{
+  "user_dir": "...", "game_dir": "...", "game_version": "4.4.6",
+  "fatal_fields": ["prerequisites"],
+  "fatal_scalar_fields": ["has_technology", "technology"],
+  "active_playset": "Modded Initial",
+  "playsets": {
+    "Modded Initial": {
+      "id": "bc8f26b7-dafc-4586-989b-9d1d7cf0e0a4",
+      "anchors": ["Gigastructural Engineering & More (4.4)", "..."],
+      "weights": {
+        "override_ratio": -3.0, "stale_version": -2.0, "stale_patch": -2.0,
+        "fatal_count": -1.0, "dependent_count": 1.5, "files_added": 1.0
+      }
+    }
+  }
+}
+```
+
+**`load_config(path=None, playset=None)`** resolves the selected playset and FLATTENS it,
+so `Config.playset_id` and `Config.anchors` keep their existing meaning and the six
+modules that consume them need no change. `Config` gains `weights: dict[str, float]` and
+`playset_name: str`. This is a boundary change, not a refactor.
+
+**Normalization is mandatory, not optional.** `files_added` ranges 0–1284,
+`override_ratio` 0–1, `dependent_count` 0–8. A raw weighted sum is dominated by whichever
+signal has the largest units, which makes the weights fiction. Each signal is scaled to
+[0, 1] against the CANDIDATE POPULATION of the current repair round (min–max; a
+degenerate range maps to 0.0). Booleans are already 0/1 and pass through.
+
+**Signals exposed to weights** (unknown keys in config are an error, not silently
+ignored — a typo'd weight name must fail loudly rather than do nothing):
+`override_ratio`, `files_added`, `overrides_vanilla`, `overrides_mod`,
+`replace_path_count`, `dependent_count`, `fatal_count`, `stale_version`, `stale_patch`.
+
+`override_ratio` is derived: `(overrides_vanilla + overrides_mod) / max(1, files_added +
+overrides_vanilla + overrides_mod)`.
+
+**`priority(mod, diag, cfg, population)`** returns `sum(weight * normalized_signal)`.
+Higher is more worth keeping; the lowest scorer is sacrificed. The signature gains `cfg`
+(for weights) and `population` (for normalization) — update the call site in `repair()`.
+
+---
+
+### Task 11C: `smd tune` — the weight editor
+
+**Added mid-execution, by ruling.** Editing weights as JSON is worse than useless,
+because the hard part is not entering a number — it is seeing what the number DOES. A
+weight of `-3.0` on `override_ratio` means nothing until you can see which mod it
+condemns.
+
+**Files:**
+- Create: `/home/jx-creator/stellaris-mod-doctor/smd/tune.py`
+- Modify: `/home/jx-creator/stellaris-mod-doctor/smd/cli.py` (add the `tune` subcommand)
+- Test: `/home/jx-creator/stellaris-mod-doctor/tests/test_tune.py`
+
+**Environment, verified:** `tkinter` present (Tcl/Tk 8.6), `DISPLAY=:0`,
+`XDG_SESSION_TYPE=x11`. `tkinter` is stdlib, so this does not violate the
+no-third-party-dependencies constraint. `curses` is also present as a fallback but is
+not required.
+
+**The design point that makes it usable: diagnose ONCE, re-score instantly.**
+A full diagnosis over 417 mods takes ~35s. Scoring is pure arithmetic over the cached
+`Report`. So:
+
+1. On launch, run the pipeline once (`load_inventory` → `topo_sort` → `build_overlay` →
+   `diagnose` → `find_enable_candidates`) and hold the `Report` in memory.
+2. Every slider movement recomputes only `priority()` over the cached `Diagnosis`
+   objects. That must be sub-millisecond — no re-scan, no re-merge, no disk access.
+
+**Window contents:**
+- **Playset selector** (dropdown, from `config.playsets`). Switching re-loads that
+  playset's saved weights and re-runs the pipeline.
+- **One slider per signal**, range −5.0 … +5.0, step 0.1, labelled with the current
+  value: `override_ratio`, `files_added`, `overrides_vanilla`, `overrides_mod`,
+  `replace_path_count`, `dependent_count`, `fatal_count`, `stale_version`,
+  `stale_patch`.
+- **Live ranked table** of the mods `priority()` would actually judge — those carrying
+  fatal references, excluding anchors. Columns: score, mod name, and the raw signal
+  values behind it. Sorted ascending, so **the top row is the mod that dies first**, and
+  it is highlighted. This is the whole point of the window.
+- **An "enabled instead" panel** listing dangling keys resolvable by enabling a
+  subscribed mod, with the mod named. These never reach `priority()` — showing them
+  prevents the user tuning weights to solve a problem the loop does not have.
+- **Anchors shown but greyed**, with their scores, so it is visible that they are
+  excluded by protection rather than by score.
+- **Save** writes the weights back to `config/smd.json` under the selected playset,
+  preserving key order and indentation. **Revert** restores the last saved values.
+
+**Headless behaviour:** if `tkinter` import fails or no display is available, `smd tune`
+must print the ranked table to stdout with the config's saved weights and exit 0 — not
+traceback. The table is the useful part; the sliders are the convenience.
+
+**Testing.** Do NOT attempt to drive the GUI. Extract the logic into pure functions and
+test those:
+- `rank_candidates(report, cfg, population) -> list[tuple[float, str, dict]]` — the
+  ranked table's contents. Test that ordering follows weights, that a weight of 0.0 on
+  a signal removes its influence, and that flipping the sign of a weight reverses the
+  relative order of two mods differing only in that signal.
+- `save_weights(cfg_path, playset_name, weights) -> None` — test round-trip against a
+  `tmp_path` copy, and that unrelated config keys are untouched.
+- Assert the GUI module imports without opening a window (guard construction behind
+  `if __name__ == "__main__"` / an explicit `launch()` call).
+
+---
+
 ### Task 12: apply — backup, write, revert
 
 **Files:**
