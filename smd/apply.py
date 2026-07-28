@@ -25,6 +25,7 @@ import json
 import sqlite3
 import shutil
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 from .config import Config
@@ -49,7 +50,7 @@ def check_invariant(cfg: Config) -> None:
     """The schema permits duplicate (playsetId, modId) rows and colliding or
     NULL positions; only the launcher's own code prevents them. Verify we did
     not become the exception. Raises RuntimeError on violation."""
-    with sqlite3.connect(cfg.launcher_db) as conn:
+    with closing(sqlite3.connect(cfg.launcher_db)) as conn:
         dup = conn.execute(
             "SELECT COUNT(*) FROM (SELECT modId FROM playsets_mods "
             "WHERE playsetId=? GROUP BY modId HAVING COUNT(*) > 1)",
@@ -79,17 +80,25 @@ def check_invariant(cfg: Config) -> None:
                 f"in playset {cfg.playset_id}")
 
 
-def backup(cfg: Config, stamp: str) -> Path:
+def backup(cfg: Config, stamp: str, backup_root: Path | None = None) -> Path:
     """Copy both live files to a fresh, stamp-named directory before any
-    write. Never overwrites an existing backup."""
-    d = BACKUP_ROOT / stamp
+    write. Never overwrites an existing backup.
+
+    `backup_root` defaults to the module-level `BACKUP_ROOT`
+    (`~/.local/share/stellaris-mod-doctor/backups`). Callers -- tests, above
+    all -- must pass an explicit `backup_root` (e.g. `tmp_path`) rather than
+    ever writing test data under the real path.
+    """
+    root = backup_root if backup_root is not None else BACKUP_ROOT
+    d = root / stamp
     d.mkdir(parents=True, exist_ok=True)
     shutil.copy(cfg.launcher_db, d / "launcher-v2.sqlite")
     shutil.copy(cfg.dlc_load, d / "dlc_load.json")
     return d
 
 
-def apply_plan(cfg: Config, mods: list[Mod], plan: Plan, stamp: str) -> Path:
+def apply_plan(cfg: Config, mods: list[Mod], plan: Plan, stamp: str,
+                backup_root: Path | None = None) -> Path:
     """Write `plan` into the launcher database and dlc_load.json.
 
     `plan.order` is the full final ENABLED set in load order -- it already
@@ -108,6 +117,9 @@ def apply_plan(cfg: Config, mods: list[Mod], plan: Plan, stamp: str) -> Path:
     and disabled mods are interleaved with enabled ones in the live data;
     renumbering only the enabled subset would scramble the rest.
 
+    `backup_root` is forwarded to `backup()`/`revert()` unchanged; see
+    `backup()` for why this must never default to the live path in tests.
+
     Returns the backup directory.
     """
     if launcher_running():
@@ -116,9 +128,9 @@ def apply_plan(cfg: Config, mods: list[Mod], plan: Plan, stamp: str) -> Path:
     # Refuse to operate on an already-corrupt playset.
     check_invariant(cfg)
 
-    d = backup(cfg, stamp)
+    d = backup(cfg, stamp, backup_root=backup_root)
 
-    with sqlite3.connect(cfg.launcher_db) as conn:
+    with closing(sqlite3.connect(cfg.launcher_db)) as conn:
         prior = conn.execute(
             "SELECT modId, position, enabled FROM playsets_mods WHERE playsetId=?",
             (cfg.playset_id,)).fetchall()
@@ -138,46 +150,65 @@ def apply_plan(cfg: Config, mods: list[Mod], plan: Plan, stamp: str) -> Path:
                      key=lambda mid: prior_position[mid])
     final = enabled_ids + others
 
-    conn = sqlite3.connect(cfg.launcher_db)
-    try:
-        for pos, mod_id in enumerate(final):
-            en = 1 if mod_id in enabled_set else 0
-            cur = conn.execute(
-                "UPDATE playsets_mods SET position=?, enabled=? "
-                "WHERE playsetId=? AND modId=?",
-                (pos, en, cfg.playset_id, mod_id))
-            if cur.rowcount == 0:
-                conn.execute(
-                    "INSERT INTO playsets_mods (playsetId, modId, enabled, position) "
-                    "VALUES (?,?,?,?)",
-                    (cfg.playset_id, mod_id, en, pos))
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        conn.close()
-        raise
-    conn.close()
+    with closing(sqlite3.connect(cfg.launcher_db)) as conn:
+        try:
+            for pos, mod_id in enumerate(final):
+                en = 1 if mod_id in enabled_set else 0
+                cur = conn.execute(
+                    "UPDATE playsets_mods SET position=?, enabled=? "
+                    "WHERE playsetId=? AND modId=?",
+                    (pos, en, cfg.playset_id, mod_id))
+                if cur.rowcount == 0:
+                    conn.execute(
+                        "INSERT INTO playsets_mods (playsetId, modId, enabled, position) "
+                        "VALUES (?,?,?,?)",
+                        (cfg.playset_id, mod_id, en, pos))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
     try:
         check_invariant(cfg)
     except RuntimeError:
         # Prove the write was clean; if it was not, restore and refuse to
         # leave the playset in a state we produced but did not verify.
-        revert(cfg, d)
+        revert(cfg, d, backup_root=backup_root)
         raise
 
-    cfg.dlc_load.write_text(json.dumps({
-        "enabled_mods": [by_name[n].descriptor for n in plan.order if n in by_name],
-        "disabled_dlcs": [],
-    }, indent=2))
+    try:
+        cfg.dlc_load.write_text(json.dumps({
+            "enabled_mods": [by_name[n].descriptor for n in plan.order if n in by_name],
+            "disabled_dlcs": [],
+        }, indent=2))
+    except OSError as exc:
+        err = RuntimeError(
+            f"sqlite write for playset {cfg.playset_id} committed and verified, "
+            f"but writing dlc_load.json failed: {exc}. The launcher database "
+            f"already reflects the new plan; dlc_load.json is stale until this "
+            f"is retried by hand from the backup at {d}."
+        )
+        err.backup_dir = d  # type: ignore[attr-defined]
+        raise err from exc
 
     return d
 
 
-def revert(cfg: Config, backup_dir: Path | None = None) -> Path:
-    """Restore both live files from a backup directory (the most recent one
-    under BACKUP_ROOT by default)."""
-    d = backup_dir or max(BACKUP_ROOT.iterdir(), key=lambda p: p.name)
+def revert(cfg: Config, backup_dir: Path | None = None,
+           backup_root: Path | None = None) -> Path:
+    """Restore both live files from a backup directory.
+
+    With no `backup_dir`, picks the most recently MODIFIED directory under
+    `backup_root` (default `BACKUP_ROOT`) -- by filesystem mtime, not by
+    sorting directory names, since nothing enforces a sortable stamp format.
+    Pass `backup_dir` explicitly whenever the exact backup is known; that
+    always wins over any selection.
+    """
+    if backup_dir is not None:
+        d = backup_dir
+    else:
+        root = backup_root if backup_root is not None else BACKUP_ROOT
+        d = max(root.iterdir(), key=lambda p: p.stat().st_mtime)
     shutil.copy(d / "launcher-v2.sqlite", cfg.launcher_db)
     shutil.copy(d / "dlc_load.json", cfg.dlc_load)
     return d
