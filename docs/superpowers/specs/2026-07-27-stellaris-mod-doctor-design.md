@@ -251,7 +251,7 @@ Cross-references definitions against references and emits verdicts.
 @dataclass(frozen=True)
 class Diagnosis:
     fatal: tuple[DanglingRef, ...]      # key, referencing file, providing mod
-    cosmetic_count: int
+    resolved_refs: int                  # fatal-class refs that resolved correctly
     stale_version: bool
     stale_patch: bool
     orphaned_deps: tuple[str, ...]
