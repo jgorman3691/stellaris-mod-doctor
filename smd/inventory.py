@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
+from dataclasses import replace
 
 from .config import Config
 from .descriptor import parse_descriptor
@@ -52,4 +54,15 @@ def load_inventory(cfg: Config) -> list[Mod]:
 
     members.sort(key=lambda m: m.position)
     non_members.sort(key=lambda m: m.name)
-    return members + non_members
+    mods = members + non_members
+
+    # Disambiguate collisions at the boundary: a name->mod lookup must be a
+    # function. Only the colliding names get suffixed with their descriptor
+    # (already unique, and matchable to a real file via dlc_load.json); the
+    # rest stay clean for user-facing output.
+    counts = Counter(m.name for m in mods)
+    mods = [
+        replace(m, name=f"{m.name} [{m.descriptor}]") if counts[m.name] > 1 else m
+        for m in mods
+    ]
+    return mods

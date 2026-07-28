@@ -69,6 +69,41 @@ def test_a_disabled_playset_member_is_distinguishable_from_a_non_member(sandbox)
     assert aot.in_playset is True and aot.enabled is False
 
 
+def test_colliding_display_names_are_disambiguated(sandbox):
+    """Two distinct Steam mods both named 'Pantheons of the Void' exist in the
+    live library. A name->mod lookup that is not a function would let the repair
+    loop enable the wrong mod and then permanently mark the candidate as failed."""
+    mods = load_inventory(sandbox)
+    names = [m.name for m in mods]
+    assert len(names) == len(set(names)), "every loaded mod must have a unique name"
+    pantheons = [m for m in mods if m.name.startswith("Pantheons of the Void")]
+    assert len(pantheons) == 2
+    assert all(m.descriptor in m.name for m in pantheons)
+
+
+def test_non_colliding_names_are_left_untouched(sandbox):
+    """Only ambiguous names get a suffix -- output stays readable.
+
+    NOTE: the live library has 21 mods whose ORIGINAL author-chosen name
+    already contains a literal "[...]" (e.g. "A Deadly Tempest [3.14.☠]",
+    "[4.2] Empires Expanded") -- brackets are common in Stellaris mod titles
+    for version tags. A bare `"[" in m.name` substring check collides with
+    those and counts 23, not 2. The disambiguation suffix has a specific,
+    checkable shape: it is exactly `f"[{m.descriptor}]"` appended to the end
+    of the name. Checking for that exact suffix is what actually verifies
+    "only the 2 colliding mods were touched."
+    """
+    mods = load_inventory(sandbox)
+    giga = next(m for m in mods if m.name == "Gigastructural Engineering & More (4.4)")
+    assert not giga.name.endswith(f"[{giga.descriptor}]")
+    suffixed = [m for m in mods if m.name.endswith(f"[{m.descriptor}]")]
+    assert len(suffixed) == 2
+    assert {m.name for m in suffixed} == {
+        "Pantheons of the Void [mod/ugc_2052636859.mod]",
+        "Pantheons of the Void [mod/ugc_2586720278.mod]",
+    }
+
+
 def test_handles_archive_only_mod(sandbox):
     mods = load_inventory(sandbox)
     hse = next(m for m in mods if m.name == "Hypothetical Stellar Energy")
