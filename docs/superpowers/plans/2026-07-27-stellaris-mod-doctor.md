@@ -387,7 +387,11 @@ def parse_descriptor(text: str) -> dict:
 Run: `cd /home/jx-creator/stellaris-mod-doctor && python -m pytest tests/test_descriptor.py -v`
 Expected: 6 passed
 
-- [ ] **Step 5: Verify against all 420 live descriptors**
+- [ ] **Step 5: Verify against all 417 live descriptors**
+
+Note: the `mod/` directory holds 420 entries, but three of them (`pdx_1075`,
+`pdx_1167`, `pdx_5105`) are Paradox-hosted mod *directories*, not descriptors.
+The `*.mod` glob therefore yields **417** files.
 
 Run:
 ```bash
@@ -404,7 +408,7 @@ for f in d.glob('*.mod'):
 print(f'parsed {n} descriptors, {bad} problems')
 "
 ```
-Expected: `parsed 420 descriptors, 0 problems`. If any descriptor reports a problem, fix the parser — do not special-case the file.
+Expected: `parsed 417 descriptors, 0 problems`. If any descriptor reports a problem, fix the parser — do not special-case the file.
 
 - [ ] **Step 6: Commit**
 
