@@ -1707,6 +1707,209 @@ git commit -m "feat: FATAL/COSMETIC classification, stale-version and stale-patc
 
 ---
 
+### Task 9B: enable candidates — mods you own that would fix the breakage
+
+**Added mid-execution, by ruling, after live evidence.** Scanning the real playset
+revealed that the crash-causing keys are not deleted content at all:
+
+```
+tech_agrarian_goods   = { }   line 685
+tech_agrarian_alloys  = { }   line 743
+   in: Expanded Governments (1620838511)  common/technology/tech_expanded_pop.txt
+   status: SUBSCRIBED but DISABLED
+```
+
+`Expanded Starbases` and `Expanded Governments` are a companion pair with only one half
+enabled. The same pattern holds for `tech_civil_phanon_application`, defined by the
+disabled `Acquisition of Technology` (2178603631). Neither pair declares a `dependencies`
+block, so the launcher could not warn.
+
+The original repair loop could only DISABLE. For these two keys the better repair is to
+ENABLE — it fixes the crash *and* keeps both mods, which is what "maximum effect" means.
+
+**Files:**
+- Modify: `/home/jx-creator/stellaris-mod-doctor/smd/scriptdb.py` (expose one public helper)
+- Create: `/home/jx-creator/stellaris-mod-doctor/smd/candidates.py`
+- Test: `/home/jx-creator/stellaris-mod-doctor/tests/test_candidates.py`
+
+**Interfaces:**
+- Consumes: `Mod` (Task 3), `open_source` (Task 5), `strip_comments` + definition scanning (Task 8)
+- Produces: `find_enable_candidates(missing: set[str], mods: list[Mod]) -> dict[str, list[str]]` — missing key → names of DISABLED mods that define it
+
+- [ ] **Step 1: Expose the definition scanner as public API**
+
+`candidates.py` needs the same depth-zero definition logic `scan_definitions` uses, but
+against a single text rather than a whole overlay. In `smd/scriptdb.py`, rename the
+private `_depth_zero_definitions` to a public `definitions_in_text` and have
+`scan_definitions` call it. Behaviour is unchanged; this is a rename plus one call site.
+
+```python
+def definitions_in_text(text: str) -> list[str]:
+    """Top-level keys only: a `key = {` occurring at brace depth 0.
+
+    Deliberately UNANCHORED (see the note at the top of this module) so a
+    UTF-8 BOM cannot hide the first definition in a file.
+    """
+```
+
+- [ ] **Step 2: Write the failing test**
+
+```python
+# tests/test_candidates.py
+from smd.model import Mod
+from smd.candidates import find_enable_candidates
+
+
+def mk(tmp, name, files, enabled):
+    root = tmp / name.replace(" ", "_")
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    root.mkdir(parents=True, exist_ok=True)
+    return Mod(mod_id=name, descriptor=f"mod/{name}.mod", name=name, path=str(root),
+               archive=None, supported_version="v4.4.*", dependencies=(),
+               replace_paths=(), tags=(), position=0, enabled=enabled)
+
+
+def test_finds_a_disabled_mod_that_defines_a_missing_key(tmp_path):
+    mods = [mk(tmp_path, "Referencer", {}, True),
+            mk(tmp_path, "Definer", {"common/technology/t.txt": "tech_x = {}\n"}, False)]
+    assert find_enable_candidates({"tech_x"}, mods) == {"tech_x": ["Definer"]}
+
+
+def test_enabled_mods_are_never_candidates(tmp_path):
+    """An enabled mod already contributed to the merged tree; if the key is still
+    missing, enabling it again is meaningless."""
+    mods = [mk(tmp_path, "Definer", {"common/technology/t.txt": "tech_x = {}\n"}, True)]
+    assert find_enable_candidates({"tech_x"}, mods) == {}
+
+
+def test_keys_not_requested_are_ignored(tmp_path):
+    mods = [mk(tmp_path, "Definer",
+               {"common/technology/t.txt": "tech_x = {}\ntech_other = {}\n"}, False)]
+    assert find_enable_candidates({"tech_x"}, mods) == {"tech_x": ["Definer"]}
+
+
+def test_empty_missing_set_scans_nothing(tmp_path):
+    mods = [mk(tmp_path, "Definer", {"common/technology/t.txt": "tech_x = {}\n"}, False)]
+    assert find_enable_candidates(set(), mods) == {}
+
+
+def test_inline_scripts_are_not_a_source_of_definitions(tmp_path):
+    """Templates with $PARAM$ placeholders define nothing the game will load."""
+    mods = [mk(tmp_path, "Definer",
+               {"common/inline_scripts/t.txt": "tech_x = {}\n"}, False)]
+    assert find_enable_candidates({"tech_x"}, mods) == {}
+
+
+def test_several_disabled_mods_defining_the_same_key_are_all_listed(tmp_path):
+    mods = [mk(tmp_path, "A", {"common/technology/a.txt": "tech_x = {}\n"}, False),
+            mk(tmp_path, "B", {"common/technology/b.txt": "tech_x = {}\n"}, False)]
+    assert sorted(find_enable_candidates({"tech_x"}, mods)["tech_x"]) == ["A", "B"]
+
+
+def test_commented_out_definition_is_not_a_candidate(tmp_path):
+    mods = [mk(tmp_path, "Definer",
+               {"common/technology/t.txt": "# tech_x = {}\n"}, False)]
+    assert find_enable_candidates({"tech_x"}, mods) == {}
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `./scripts/test tests/test_candidates.py -v`
+Expected: FAIL with `ModuleNotFoundError: No module named 'smd.candidates'`
+
+- [ ] **Step 4: Write minimal implementation**
+
+```python
+# smd/candidates.py
+"""Find subscribed-but-disabled mods that would supply a missing definition.
+
+The repair loop's first instinct should be to ENABLE a mod that provides a
+missing key rather than DISABLE the mod that references it: enabling adds
+content, disabling removes it. Both fix the crash; only one of them costs the
+user something.
+"""
+from __future__ import annotations
+
+from .model import Mod
+from .scriptdb import definitions_in_text, strip_comments
+from .source import open_source
+
+
+def find_enable_candidates(missing: set[str], mods: list[Mod]) -> dict[str, list[str]]:
+    """missing key -> names of DISABLED mods whose files define that key.
+
+    `mods` is the FULL playset (enabled and disabled). Only disabled mods are
+    scanned: an enabled mod already contributed to the merged tree, so if a key
+    is still missing, that mod does not supply it.
+    """
+    out: dict[str, list[str]] = {}
+    if not missing:
+        return out
+
+    for mod in mods:
+        if mod.enabled:
+            continue
+        source = open_source(mod)
+        for rel in source.files():
+            if not rel.startswith("common/") or "/inline_scripts/" in rel:
+                continue
+            try:
+                text = strip_comments(source.read(rel))
+            except (OSError, KeyError, ValueError):
+                continue
+            for key in definitions_in_text(text):
+                if key in missing:
+                    names = out.setdefault(key, [])
+                    if mod.name not in names:
+                        names.append(mod.name)
+    return out
+```
+
+- [ ] **Step 5: Run tests to verify they pass**
+
+Run: `./scripts/test tests/test_candidates.py -v` — expect 7 passed.
+Run: `./scripts/test -q` — expect 60 passed, no regressions.
+
+- [ ] **Step 6: Live verification — the finding that motivated this task**
+
+```bash
+cd /home/jx-creator/stellaris-mod-doctor && PYTHONPATH=. python3 -c "
+from smd.config import load_config
+from smd.inventory import load_inventory
+from smd.overlay import build_overlay
+from smd.scriptdb import scan_definitions, scan_references
+from smd.candidates import find_enable_candidates
+cfg = load_config()
+all_mods = load_inventory(cfg)
+enabled = [m for m in all_mods if m.enabled]
+ov = build_overlay(enabled, cfg.game_dir)
+defs = scan_definitions(ov)
+missing = {r[0] for r in scan_references(ov, cfg) if r[0] not in defs}
+print('missing keys:', len(missing))
+for k, names in sorted(find_enable_candidates(missing, all_mods).items()):
+    print(f'  {k} -> ENABLE {names}')
+"
+```
+
+Expected: `tech_agrarian_goods` and `tech_agrarian_alloys` both map to
+`['Expanded Governments']`, and `tech_civil_phanon_application` maps to a list
+containing `Acquisition of Technology`. The other missing keys have no candidate — they
+are genuine breakage with no mod in the library able to fix them. Report the verbatim
+output and the wall-clock time (this scans ~125 disabled mods).
+
+- [ ] **Step 7: Commit**
+
+```bash
+cd /home/jx-creator/stellaris-mod-doctor
+git add smd/candidates.py smd/scriptdb.py tests/test_candidates.py
+git commit -m "feat: find disabled mods that would supply missing definitions"
+```
+
+---
+
 ### Task 10: solve — topological ordering with anchor protection
 
 **Files:**
@@ -1874,6 +2077,15 @@ git commit -m "feat: deterministic topological ordering with soft dependency sem
   - `priority(mod: Mod, diag: Diagnosis) -> float` — **written by the user**
   - `repair(mods: list[Mod], cfg: Config) -> Plan`
 
+**Model change required by this task.** `Plan` (Task 3) currently has `order`, `disabled`,
+`rationale`. The enable-to-repair loop needs a fourth field. Add to `smd/model.py`:
+
+```python
+    enabled: tuple[str, ...] = ()      # mods this plan turns ON (see Task 9B)
+```
+
+Place it after `disabled` with a default so existing construction sites keep working.
+
 **STOP — user contribution required.** Step 3 of this task adds `priority()` as a stub
 that raises `NotImplementedError`. The implementer must **not** write the body. Hand the
 prepared call site to the user, as agreed during design. Everything else in this task
@@ -2009,33 +2221,85 @@ def priority(mod: Mod, diag: Diagnosis) -> float:
 
 
 def repair(mods: list[Mod], cfg: Config) -> Plan:
-    """Disable the lowest-priority non-anchor mod carrying a fatal reference,
-    repeatedly, until no fatal references remain.
+    """Repair the playset until no fatal references remain.
 
-    Terminates because each iteration removes at least one mod from a finite
-    non-anchor set.
+    Each round tries the CHEAPEST repair first:
+
+    1. ENABLE a subscribed-but-disabled mod that supplies a missing definition.
+       This fixes the crash while ADDING content, so it is always preferred.
+       If enabling makes the diagnosis worse, it is reverted and never retried.
+    2. Otherwise DISABLE the lowest-priority non-anchor mod carrying a fatal
+       reference.
+
+    `mods` is the FULL playset (enabled and disabled).
+
+    Termination: each round either enables a mod (each at most once -- `tried`
+    is never cleared) or disables one from a finite non-anchor set. Both
+    quantities are bounded and monotonic, so the loop cannot cycle.
     """
-    surviving = list(mods)
+    working = [m for m in mods if m.enabled]
+    enabled_extra: list[str] = []
     disabled: list[str] = []
     rationale: dict[str, str] = {}
+    tried: set[str] = set()          # enable-candidates already attempted
+
+    def assess(candidate_set):
+        ordered = topo_sort(candidate_set, cfg)
+        return ordered, diagnose(build_overlay(ordered, cfg.game_dir), ordered, cfg)
 
     while True:
-        ordered = topo_sort(surviving, cfg)
-        report = diagnose(build_overlay(ordered, cfg.game_dir), ordered, cfg)
+        ordered, report = assess(working)
         if report.is_clean:
             return Plan(order=tuple(m.name for m in ordered),
+                        enabled=tuple(enabled_extra),
                         disabled=tuple(disabled), rationale=rationale)
 
+        missing = {d.key for d in report.fatal}
+        candidates = find_enable_candidates(missing, mods)
+        live = {m.name for m in working}
+
+        pick = None
+        for key in sorted(candidates):
+            for name in candidates[key]:
+                if name not in tried and name not in live:
+                    pick = (key, name)
+                    break
+            if pick:
+                break
+
+        if pick:
+            key, name = pick
+            tried.add(name)
+            mod = next(m for m in mods if m.name == name)
+            trial = working + [mod]
+            _, trial_report = assess(trial)
+            if len(trial_report.fatal) < len(report.fatal):
+                working = trial
+                enabled_extra.append(name)
+                rationale[name] = (
+                    f"enabled: defines {key}, which was referenced but undefined. "
+                    "Enabling adds content where disabling the referencing mod "
+                    "would have removed it."
+                )
+            else:
+                rationale[f"__rejected_enable__{name}"] = (
+                    f"enabling {name} for {key} did not reduce fatal references "
+                    f"({len(report.fatal)} -> {len(trial_report.fatal)}); reverted"
+                )
+            continue
+
         culprits = {d.provider for d in report.fatal}
-        eligible = [m for m in surviving
+        eligible = [m for m in working
                     if m.name in culprits and m.name not in cfg.anchors]
         if not eligible:
             rationale["__unresolved__"] = (
-                "Remaining fatal references are all provided by anchor mods; "
-                "a human must choose. Offending: "
+                "Remaining fatal references are all provided by anchor mods and no "
+                "disabled mod in the library defines the missing keys; a human must "
+                "choose. Offending: "
                 + ", ".join(sorted({f"{d.provider}:{d.key}" for d in report.fatal}))
             )
             return Plan(order=tuple(m.name for m in ordered),
+                        enabled=tuple(enabled_extra),
                         disabled=tuple(disabled), rationale=rationale)
 
         victim = min(eligible,
@@ -2046,7 +2310,7 @@ def repair(mods: list[Mod], cfg: Config) -> Plan:
             + ", ".join(keys)
         )
         disabled.append(victim.name)
-        surviving = [m for m in surviving if m.name != victim.name]
+        working = [m for m in working if m.name != victim.name]
 ```
 
 - [ ] **Step 4: Run tests — expect the priority failure only**
