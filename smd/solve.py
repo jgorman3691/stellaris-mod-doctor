@@ -134,8 +134,9 @@ def repair(mods: list[Mod], cfg: Config) -> Plan:
         enable_closure()                  # to fixpoint
         loop:
             if no fatal refs remain:          -> done
-            victim = lowest-priority eligible non-anchor, excluding never_enable
-            if no eligible victim:            -> __unresolved__, done
+            rank eligible non-anchor culprits by priority(), worst first
+            victim = the FIRST one whose removal strictly reduces len(fatal)
+            if no candidate reduces it:       -> __unresolved__, done, nothing disabled
             disable(victim); never_enable.add(victim)
             enable_closure()                  # RE-RUN after every disable
 
@@ -151,25 +152,38 @@ def repair(mods: list[Mod], cfg: Config) -> Plan:
     `__enable_bound__` rationale is recorded instead, naming the bound and
     how many candidates were left unapplied.
 
-    DISABLE (phase 2's move): the lowest-priority non-anchor mod carrying a
-    fatal reference is turned off. Critically, this is followed by another
-    `enable_closure()` call, not a return to the top of the same loop:
-    disabling a mod removes every definition-to-reference arrow through it,
-    which can re-open a key an earlier round resolved (re-breaking a
-    survivor) and can make a *different*, previously-not-worthwhile
-    disabled mod newly worth enabling. Only re-running the closure can see
-    either.
+    DISABLE (phase 2's move): `priority()` ranks eligible non-anchor culprits
+    (worst first) -- that is taste, not law. The LAW is enforced separately:
+    a candidate is walked in that order and trial-removed (one overlay+
+    diagnose each; the eligible set is small and the definition index is
+    already built, so this is cheap and deliberately not optimized away);
+    the first candidate whose removal strictly reduces the total fatal count
+    is accepted. Disabling a mod does not just delete its own dangling
+    reference -- it deletes every definition it supplied, which can re-open
+    references other mods were relying on. Taking the lowest-priority
+    candidate unconditionally (the pre-this-law behaviour) could trade away
+    several satisfied references to remove a single dangling one, making the
+    residual WORSE while reporting success. If no eligible candidate passes
+    the strict-decrease test, nothing is disabled and `__unresolved__` says
+    so explicitly, naming the offending `provider:key` pairs.
 
-    Termination: `never_enable` is monotone -- only ever added to, by a
-    disable, and a mod in it is excluded from every subsequent closure. So a
-    mod disabled by the disable-move can never be re-enabled: each mod
-    therefore enters the working set at most once (guarded by `live` inside
-    the closure) and leaves it at most once (guarded by `never_enable`).
-    Both quantities are bounded and monotonic over the finite mod set, so no
-    enable/disable cycle is expressible and the alternation cannot
-    oscillate. The loop converges to a residual, not necessarily to zero;
-    `__unresolved__` reports that residual honestly rather than treating it
-    as a failure of the loop.
+    On acceptance this is followed by another `enable_closure()` call, not a
+    return to the top of the same loop: disabling a mod can re-open a key an
+    earlier round resolved (re-breaking a survivor) and can make a
+    *different*, previously-not-worthwhile disabled mod newly worth
+    enabling. Only re-running the closure can see either.
+
+    Termination: `never_enable` is monotone -- only ever added to, by an
+    accepted disable, and a mod in it is excluded from every subsequent
+    closure. So a mod disabled by the disable-move can never be re-enabled:
+    each mod therefore enters the working set at most once (guarded by
+    `live` inside the closure) and leaves it at most once (guarded by
+    `never_enable`) -- the finite-mod-set argument alone would already rule
+    out cycling. But it is now stronger than that: every ACCEPTED disable
+    strictly decreases `len(report.fatal)`, a non-negative integer, so phase
+    2 cannot loop even setting the finite set aside. The loop converges to a
+    residual, not necessarily to zero; `__unresolved__` reports that
+    residual honestly rather than treating it as a failure of the loop.
 
     `mods` is the FULL playset (enabled and disabled). The definition index
     (key -> not-enabled mods defining it) is built once, up front, instead
@@ -259,19 +273,40 @@ def repair(mods: list[Mod], cfg: Config) -> Plan:
         culprits = {d.provider for d in report.fatal}
         eligible = [m for m in working
                     if m.name in culprits and m.name not in cfg.anchors]
-        if not eligible:
+
+        # priority() sets the WALK order (worst first, same "taste" ranking
+        # as always); the residual is what decides ELIGIBILITY. A candidate
+        # is only accepted if removing it strictly reduces len(report.fatal)
+        # -- disabling a mod does not just delete its own dangling
+        # reference, it also deletes every definition it supplied, which can
+        # re-open references other mods were relying on. A removal that
+        # trades those away for fewer gained than lost (or even a wash) is
+        # not a repair.
+        elig_diags = [report.per_mod[m.name] for m in eligible]
+        ranked = sorted(
+            eligible,
+            key=lambda m: (priority(m, report.per_mod[m.name], cfg, elig_diags), m.name),
+        )
+        current_fatal = len(report.fatal)
+
+        victim = None
+        for candidate in ranked:
+            trial = [m for m in working if m.name != candidate.name]
+            _, trial_report = assess(trial)
+            if len(trial_report.fatal) < current_fatal:
+                victim = candidate
+                break
+
+        if victim is None:
             rationale["__unresolved__"] = (
-                "Remaining fatal references are all provided by anchor mods and no "
-                "disabled mod in the library defines the missing keys; a human must "
-                "choose. Offending: "
+                "No eligible non-anchor removal reduces the fatal-reference count -- "
+                "every disable candidate is either anchor-protected or trades away at "
+                "least as many resolved references as it removes dangling ones, so "
+                "nothing is disabled. Offending: "
                 + ", ".join(sorted({f"{d.provider}:{d.key}" for d in report.fatal}))
             )
             return finalize(ordered)
 
-        elig_diags = [report.per_mod[m.name] for m in eligible]
-        victim = min(eligible,
-                     key=lambda m: (priority(m, report.per_mod[m.name], cfg, elig_diags),
-                                     m.name))
         keys = sorted({d.key for d in report.fatal if d.provider == victim.name})
         rationale[victim.name] = (
             "disabled: provides files with undefined technology references "

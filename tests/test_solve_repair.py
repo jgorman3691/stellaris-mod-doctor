@@ -286,9 +286,10 @@ def test_max_enables_stops_the_closure_and_records_the_bound(tmp_path):
     assert "__enable_bound__" in plan.rationale
     assert "2" in plan.rationale["__enable_bound__"]
     # B and C were attempted (the bound blocked D, not them) -- the attempt
-    # is on record even though C's own residual key (k3) is unresolvable
-    # once D is out of reach, so the alternation eventually backs both out
-    # again (net: no change from their original disabled state).
+    # is on record. Once D is out of reach, C's own residual key (k3) is
+    # unresolvable, but removing C would just trade it for B's k2 (which C
+    # itself supplies) becoming dangling again -- a wash, not a strict
+    # reduction, so the disable law refuses it and B/C both survive.
     assert "B" in plan.rationale and "C" in plan.rationale
     assert set(plan.enabled) & set(plan.disabled) == set()
 
@@ -299,8 +300,9 @@ def test_disabling_reopens_keys_and_the_closure_re_runs(tmp_path):
     """Disabling a mod removes every arrow through it, which can re-open a
     resolved key and make a different disabled mod newly worth enabling. A
     single non-alternating pass cannot see this. A references k1. X defines
-    k1 but also carries an unresolvable reference (k_bad, nothing supplies
-    it), so X is doomed to be disabled once the closure reaches it. Z is a
+    k1 but also carries TWO unresolvable references (k_bad1, k_bad2 --
+    nothing supplies either), so removing X is a strict improvement (2
+    dangling -> 1, once k1 reopens) and the disable law accepts it. Z is a
     second, clean definer of k1 that the closure only reaches AFTER X is
     disabled and k1 re-opens. Without re-running the closure, A would be
     left broken (or sacrificed) even though a perfectly good supplier (Z)
@@ -309,7 +311,7 @@ def test_disabling_reopens_keys_and_the_closure_re_runs(tmp_path):
     a = mk(tmp_path, "A", {"common/b/b.txt": "x = { prerequisites = { k1 } }\n"})
     x = mk(tmp_path, "X",
            {"common/technology/x.txt": "k1 = {}\n",
-            "common/c/c.txt": "y = { prerequisites = { k_bad } }\n"})
+            "common/c/c.txt": "y = { prerequisites = { k_bad1 k_bad2 } }\n"})
     x = replace(x, enabled=False)
     z = mk(tmp_path, "Z", {"common/technology/z.txt": "k1 = {}\n"})
     z = replace(z, enabled=False)
@@ -318,41 +320,46 @@ def test_disabling_reopens_keys_and_the_closure_re_runs(tmp_path):
     assert "Z" in plan.enabled, "the re-run closure must discover Z once X reopens k1"
     assert plan.disabled == (), "A must survive -- Z rescues it, it never needed sacrificing"
     assert "X" not in plan.enabled and "X" not in plan.disabled, (
-        "X was tried and reverted -- net unchanged from its original disabled state"
+        "X was validly disabled (2 dangling -> 1 is a strict improvement) but it "
+        "started disabled, so that nets to unchanged from its original state"
     )
 
 
 def test_a_mod_disabled_by_phase_two_is_never_re_enabled(tmp_path):
     """never_enable is the monotone quantity that makes alternation
     terminate. X is the ONLY mod in the whole library that defines k1, and
-    two live mods (A, A2) need it. X also carries its own unresolvable
-    reference, so it gets disabled once. Even though k1 is still needed
-    afterward -- X is still, structurally, the only possible fix -- the
-    algorithm must never reconsider it: it sacrifices A and A2 instead of
-    resurrecting X. (If X were ever re-added, this run would oscillate
-    forever; the test completing at all is part of the proof.)"""
+    the single live mod A needs it. X also carries TWO of its own
+    unresolvable references, so disabling X is a strict improvement (2
+    dangling -> 1, once A's k1 reopens) and it gets validly disabled. Once
+    excluded via never_enable, A's k1 need can never be met again -- not
+    because the algorithm forgot X exists, but because it is structurally
+    barred from reconsidering it -- so A itself is sacrificed next instead
+    of X being resurrected. (If X were ever re-added, this run would
+    oscillate forever; the test completing at all is part of the proof.)"""
     cfg = cfg_for(tmp_path)
     a = mk(tmp_path, "A", {"common/a/a.txt": "p = { prerequisites = { k1 } }\n"})
-    a2 = mk(tmp_path, "A2", {"common/a2/a2.txt": "q = { prerequisites = { k1 } }\n"})
     x = mk(tmp_path, "X",
            {"common/technology/x.txt": "k1 = {}\n",
-            "common/c/c.txt": "y = { prerequisites = { k_bad } }\n"})
+            "common/c/c.txt": "y = { prerequisites = { k_bad1 k_bad2 } }\n"})
     x = replace(x, enabled=False)
 
-    plan = repair([a, a2, x], cfg)
+    plan = repair([a, x], cfg)
     assert "X" not in plan.enabled
-    assert "X" not in plan.disabled
-    assert sorted(plan.disabled) == ["A", "A2"], (
-        "with X permanently excluded, both referencers are sacrificed instead"
+    assert "X" not in plan.disabled, "X started disabled -- validly disabled nets to unchanged"
+    assert plan.disabled == ("A",), (
+        "with X permanently excluded once disabled, A is sacrificed instead of X returning"
     )
 
 
 def test_alternation_reaches_a_joint_fixpoint_not_a_contradictory_plan(tmp_path):
     """The regression that motivated this whole change: no mod may appear in
     BOTH plan.enabled and plan.disabled. Reuses the Definer/Referencer shape
-    that, under the pre-alternation (or pre-net-diff) code, produced exactly
-    that contradiction -- Definer enabled by the closure, then disabled again
-    for its own unresolvable residual key."""
+    that, under earlier code, produced exactly that contradiction (Definer
+    enabled by the closure, then disabled again for its own unresolvable
+    residual key). Under the current disable law, removing Definer here is
+    only a lateral trade (1 dangling for 1 different dangling), not a strict
+    improvement, so it is refused and Definer simply survives -- a different
+    route to the same non-contradictory guarantee."""
     cfg = cfg_for(tmp_path)
     referencer = mk(tmp_path, "Referencer",
                     {"common/b/b.txt": "x = { prerequisites = { tech_x } }\n"})
@@ -363,6 +370,79 @@ def test_alternation_reaches_a_joint_fixpoint_not_a_contradictory_plan(tmp_path)
 
     plan = repair([referencer, definer], cfg)
     assert set(plan.enabled) & set(plan.disabled) == set()
+
+
+# --- disable must strictly reduce the residual (11D final round) -------------
+
+def test_a_disable_that_would_increase_the_residual_is_refused(tmp_path):
+    """The live case: Expanded Governments carries 1 dangling key and supplies 4
+    references for another mod. Removing it is net +3. It must survive."""
+    cfg = cfg_for(tmp_path)
+    consumer = mk(tmp_path, "Consumer", {
+        "common/b/b.txt": (
+            "x = { prerequisites = { k_a } }\n"
+            "y = { prerequisites = { k_b } }\n"
+            "z = { prerequisites = { k_c } }\n"
+            "w = { prerequisites = { k_d } }\n"
+        ),
+    })
+    provider = mk(tmp_path, "Provider", {
+        "common/technology/t.txt": "k_a = {}\nk_b = {}\nk_c = {}\nk_d = {}\n",
+        "common/c/c.txt": "q = { prerequisites = { k_bad } }\n",
+    })
+    provider = replace(provider, enabled=False)
+
+    plan = repair([consumer, provider], cfg)
+    assert "Provider" in plan.enabled, "removing it would be net +3 -- it must survive"
+    assert "Provider" not in plan.disabled
+    assert "__unresolved__" in plan.rationale
+    assert "k_bad" in plan.rationale["__unresolved__"]
+
+
+def test_the_first_net_positive_candidate_in_priority_order_is_chosen(tmp_path):
+    """priority() still decides the ORDER; the residual test decides
+    ELIGIBILITY. AAA (alphabetically first, so tried first under the tied
+    default weights) has the Expanded-Governments shape -- disabling it
+    would be net negative, so it is skipped even though it is checked
+    first. ZZZ, tried second, is a clean isolated dangling reference whose
+    removal is unambiguously net positive, so it is the one accepted."""
+    cfg = cfg_for(tmp_path)
+    consumer = mk(tmp_path, "Consumer", {
+        "common/b/b.txt": (
+            "x = { prerequisites = { k_a } }\n"
+            "y = { prerequisites = { k_b } }\n"
+            "z = { prerequisites = { k_c } }\n"
+            "w = { prerequisites = { k_d } }\n"
+        ),
+    })
+    aaa = mk(tmp_path, "AAA", {
+        "common/technology/t.txt": "k_a = {}\nk_b = {}\nk_c = {}\nk_d = {}\n",
+        "common/c/c.txt": "q = { prerequisites = { k_bad } }\n",
+    })
+    aaa = replace(aaa, enabled=False)
+    zzz = mk(tmp_path, "ZZZ", {"common/z/z.txt": "r = { prerequisites = { k2 } }\n"})
+
+    plan = repair([consumer, aaa, zzz], cfg)
+    assert "AAA" in plan.enabled, "AAA is checked first but rejected (net negative)"
+    assert "AAA" not in plan.disabled
+    assert plan.disabled == ("ZZZ",), "ZZZ is the first candidate that actually improves things"
+
+
+def test_when_no_removal_improves_the_residual_nothing_is_disabled(tmp_path):
+    """__unresolved__ must be recorded and plan.disabled must stay empty."""
+    cfg = cfg_for(tmp_path)
+    a = mk(tmp_path, "A", {"common/a/a.txt": "p = { prerequisites = { k1 } }\n"})
+    a2 = mk(tmp_path, "A2", {"common/a2/a2.txt": "q = { prerequisites = { k1 } }\n"})
+    provider = mk(tmp_path, "Provider", {
+        "common/technology/t.txt": "k1 = {}\n",
+        "common/c/c.txt": "y = { prerequisites = { k_bad } }\n",
+    })
+    provider = replace(provider, enabled=False)
+
+    plan = repair([a, a2, provider], cfg)
+    assert plan.disabled == (), "removing Provider would trade 1 dangling ref for 2"
+    assert "__unresolved__" in plan.rationale
+    assert "k_bad" in plan.rationale["__unresolved__"]
 
 
 def test_degenerate_signal_contributes_zero_even_with_nonzero_weight(tmp_path):
