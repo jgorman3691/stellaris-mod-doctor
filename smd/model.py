@@ -17,6 +17,7 @@ class Mod:
     tags: tuple[str, ...]
     position: int
     enabled: bool
+    in_playset: bool = True     # False: subscribed but no playsets_mods row
 
     @property
     def is_archive(self) -> bool:
