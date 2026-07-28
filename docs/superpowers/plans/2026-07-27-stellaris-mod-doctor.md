@@ -1340,7 +1340,11 @@ import re
 
 from .config import Config
 
-_DEF = re.compile(r'^([A-Za-z_][\w.\-]*)\s*=\s*\{', re.M)
+# NOTE: do NOT add a line-anchored definition regex here. `_depth_zero_definitions`
+# below deliberately uses an UNANCHORED finditer that tracks brace depth. That is
+# what makes a UTF-8 BOM harmless: the BOM sits before the first identifier and
+# never participates in the match. A `^`-anchored pattern would silently drop the
+# first definition of every BOM'd file -- 84 such files exist in vanilla alone.
 _IDENT = re.compile(r'[A-Za-z_][\w.\-]*')
 
 
