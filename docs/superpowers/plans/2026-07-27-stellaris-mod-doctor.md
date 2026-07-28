@@ -530,7 +530,8 @@ class Diagnosis:
 class Report:
     """Whole-playset findings."""
     fatal: tuple[DanglingRef, ...]
-    cosmetic_count: int
+    resolved_refs: int          # fatal-class references that resolved correctly.
+                                # NOT the game's "cosmetic" log errors — see spec §4.4.
     per_mod: dict[str, Diagnosis] = field(default_factory=dict)
     nuked: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
@@ -1612,9 +1613,11 @@ def diagnose(overlay, mods: list[Mod], cfg: Config) -> Report:
         if key not in defs
     )
 
-    # Cosmetic: every other undefined identifier appearing anywhere in the merged
-    # tree is out of scope for v1's narrow rule; we count what the game logs.
-    cosmetic_count = max(0, len(refs) - len(fatal))
+    # Fatal-class references that resolved correctly. This is NOT the game's
+    # "cosmetic" error count (spec §4.4) — counting those would require the
+    # general parser spec §4.3 rules out. It exists as a sanity guard: if the
+    # classifier ever starts calling everything fatal, this collapses to zero.
+    resolved_refs = len(refs) - len(fatal)
 
     game_major = major_of(cfg.game_version)
     installed = {m.name for m in mods}
@@ -1646,7 +1649,7 @@ def diagnose(overlay, mods: list[Mod], cfg: Config) -> Report:
 
     return Report(
         fatal=fatal,
-        cosmetic_count=cosmetic_count,
+        resolved_refs=resolved_refs,
         per_mod=per_mod,
         nuked={k: tuple(v) for k, v in getattr(overlay, "nuked", {}).items()},
     )
@@ -2374,11 +2377,16 @@ def test_assertion_5_the_plan_converges_to_a_clean_boot():
     assert rep.is_clean, f"still fatal after repair: {rep.fatal[:5]}"
 
 
-def test_assertion_6_cosmetic_references_are_counted_not_swallowed(live_report):
-    """Guard against the classifier calling everything fatal."""
+def test_assertion_6_healthy_references_vastly_outnumber_fatal_ones(live_report):
+    """Guard against the classifier calling everything fatal.
+
+    Under autopilot a classifier that misclassifies everything would disable the
+    entire playset, and every other assertion would still pass. This is the only
+    test standing between that bug and a wiped playset.
+    """
     _, rep = live_report
-    assert rep.cosmetic_count > 1000
-    assert len(rep.fatal) < rep.cosmetic_count
+    assert rep.resolved_refs > 1000
+    assert len(rep.fatal) < rep.resolved_refs
 
 
 def test_the_live_database_is_never_written_by_a_scan():
@@ -2425,7 +2433,7 @@ def _print_report(rep, mods):
     for key in sorted({d.key for d in rep.fatal}):
         provs = sorted({d.provider for d in rep.fatal if d.key == key})
         print(f"  {key}  <- {', '.join(provs)}")
-    print(f"COSMETIC (logged, survivable): {rep.cosmetic_count}")
+    print(f"technology references resolved OK:    {rep.resolved_refs}")
     stale_v = [d.mod_name for d in rep.per_mod.values() if d.stale_version]
     stale_p = [d.mod_name for d in rep.per_mod.values() if d.stale_patch]
     if stale_v:
@@ -2459,7 +2467,7 @@ def main(argv=None) -> int:
         rep = diagnose(build_overlay(mods, cfg.game_dir), mods, cfg)
         if args.json:
             print(json.dumps({"fatal": [d.__dict__ for d in rep.fatal],
-                              "cosmetic_count": rep.cosmetic_count}, indent=2))
+                              "resolved_refs": rep.resolved_refs}, indent=2))
         else:
             _print_report(rep, mods)
         return 0 if rep.is_clean else 1

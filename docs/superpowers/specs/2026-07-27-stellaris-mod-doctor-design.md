@@ -350,8 +350,14 @@ The current 50-mod playset is the primary test. Required assertions:
 3. `plan` disables `Expanded Starbases`.
 4. `plan` disables no anchor.
 5. After applying the plan in a scratch copy of the DB, re-running `scan` reports 0 FATAL.
-6. Cosmetic count is reported and is > 1000 (sanity: the classifier is not silently
-   swallowing everything into FATAL).
+6. `resolved_refs` — fatal-class references that resolved correctly — is reported and is
+   > 1000, and exceeds the fatal count (sanity: the classifier is not silently swallowing
+   everything into FATAL).
+
+   Note: this is deliberately **not** a count of the game's COSMETIC log errors. Counting
+   those would require the general parser §4.3 rules out. Under autopilot, a classifier
+   that misclassified everything as fatal would disable the entire playset while every
+   other assertion still passed; this assertion is the guard against that.
 
 Assertion 5 is the real proof: the tool's own diagnosis must converge.
 
