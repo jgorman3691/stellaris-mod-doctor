@@ -1707,6 +1707,59 @@ git commit -m "feat: FATAL/COSMETIC classification, stale-version and stale-patc
 
 ---
 
+### Task 4B: widen the mod pool to every subscribed mod
+
+**Added mid-execution, by ruling, after Task 9B surfaced a flaw in the data model.**
+
+`load_inventory` read `playsets_mods`, so the tool's world was the 175 mods in the active
+playset. But the launcher has two distinct notions of "owned but not active":
+
+| Class | State | Live count | To activate |
+|---|---|---|---|
+| 1 | In the playset, `enabled=0` | 125 | `UPDATE ... SET enabled=1` |
+| 2 | In `mods` only, no `playsets_mods` row | 246 | `INSERT` a new row |
+
+`Acquisition of Technology` is class 1. **`Expanded Governments` — the mod that defines
+the keys crashing the game — is class 2**, `status='ready_to_play'` on disk with zero
+playset rows. The tool could not see it at all.
+
+Totals: `mods` holds 421 rows; the active playset holds 175.
+
+**Changes required:**
+
+1. **`smd/model.py`** — `Mod` gains a membership flag, defaulted so existing
+   construction sites keep working:
+
+   ```python
+       in_playset: bool = True     # False: subscribed but no playsets_mods row
+   ```
+
+   `position` stays `int`; use `-1` for class-2 mods. The value is meaningless for them
+   and `apply` rewrites every position anyway.
+
+2. **`smd/inventory.py`** — `load_inventory` returns ALL subscribed mods via a LEFT JOIN:
+
+   ```sql
+   SELECT m.id, m.gameRegistryId, pm.enabled, pm.position
+   FROM mods m
+   LEFT JOIN playsets_mods pm
+          ON pm.modId = m.id AND pm.playsetId = ?
+   ```
+
+   `in_playset` is `pm.position IS NOT NULL`; `enabled` is `bool(pm.enabled)` and False
+   for class-2. Return playset members first, ordered by `position`, then non-members
+   ordered by `name` — deterministic, and it keeps existing position-ordered
+   expectations intact for the 175.
+
+3. **`smd/apply.py`** (Task 12) — enabling a class-2 mod requires `INSERT INTO
+   playsets_mods (playsetId, modId, enabled, position)`, not `UPDATE`. Use
+   `INSERT OR REPLACE` keyed on `(playsetId, modId)` so both classes take one code path.
+
+**Cost:** the candidate scan grows from ~125 to ~371 mods, roughly 19s → 55s. Acceptable
+for a one-shot `plan` command; note it in the CLI output so the pause is not mysterious.
+
+---
+
 ### Task 9B: enable candidates — mods you own that would fix the breakage
 
 **Added mid-execution, by ruling, after live evidence.** Scanning the real playset
