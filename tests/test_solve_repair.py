@@ -1,0 +1,129 @@
+import pytest
+from dataclasses import replace
+
+from smd.config import Config
+from smd.model import Mod, Diagnosis
+from smd.solve import repair, priority
+
+
+def mk(tmp, name, files, deps=(), supported="v4.4.*"):
+    root = tmp / name.replace(" ", "_")
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    root.mkdir(parents=True, exist_ok=True)
+    return Mod(mod_id=name, descriptor=f"mod/{name}.mod", name=name, path=str(root),
+               archive=None, supported_version=supported, dependencies=deps,
+               replace_paths=(), tags=(), position=0, enabled=True)
+
+
+def cfg_for(tmp, anchors=frozenset()):
+    game = tmp / "game"
+    game.mkdir(exist_ok=True)
+    return Config(user_dir=tmp, game_dir=game, playset_id="x", game_version="4.4.6",
+                  anchors=anchors, fatal_fields=("prerequisites",),
+                  fatal_scalar_fields=("technology",))
+
+
+def test_clean_playset_disables_nothing(tmp_path):
+    cfg = cfg_for(tmp_path)
+    mods = [mk(tmp_path, "A", {"common/technology/t.txt": "tech_a = {}\n"}),
+            mk(tmp_path, "B", {"common/b/b.txt": "x = { prerequisites = { tech_a } }\n"})]
+    plan = repair(mods, cfg)
+    assert plan.disabled == ()
+    assert set(plan.order) == {"A", "B"}
+
+
+def test_mod_with_fatal_reference_is_disabled(tmp_path):
+    cfg = cfg_for(tmp_path)
+    mods = [mk(tmp_path, "Good", {"common/technology/t.txt": "tech_a = {}\n"}),
+            mk(tmp_path, "Bad", {"common/b/b.txt": "x = { prerequisites = { tech_ghost } }\n"})]
+    plan = repair(mods, cfg)
+    assert plan.disabled == ("Bad",)
+    assert "Good" in plan.order
+    assert "Bad" not in plan.order
+
+
+def test_anchor_is_never_disabled(tmp_path):
+    cfg = cfg_for(tmp_path, anchors=frozenset({"Anchor"}))
+    mods = [mk(tmp_path, "Anchor",
+               {"common/b/b.txt": "x = { prerequisites = { tech_ghost } }\n"})]
+    plan = repair(mods, cfg)
+    assert plan.disabled == ()
+    assert "Anchor" in plan.order
+    assert "anchor" in plan.rationale.get("__unresolved__", "").lower()
+
+
+def test_repair_terminates_and_converges(tmp_path):
+    """After repair, re-diagnosing the surviving set must yield zero fatal."""
+    from smd.overlay import build_overlay
+    from smd.diagnose import diagnose
+    cfg = cfg_for(tmp_path)
+    mods = [mk(tmp_path, "B1", {"common/b/b1.txt": "x = { prerequisites = { g1 } }\n"}),
+            mk(tmp_path, "B2", {"common/b/b2.txt": "y = { prerequisites = { g2 } }\n"}),
+            mk(tmp_path, "OK", {"common/technology/t.txt": "tech_a = {}\n"})]
+    plan = repair(mods, cfg)
+    survivors = [m for m in mods if m.name in plan.order]
+    rep = diagnose(build_overlay(survivors, cfg.game_dir), survivors, cfg)
+    assert rep.is_clean
+    assert sorted(plan.disabled) == ["B1", "B2"]
+
+
+def test_rationale_names_the_offending_key(tmp_path):
+    cfg = cfg_for(tmp_path)
+    mods = [mk(tmp_path, "Bad", {"common/b/b.txt": "x = { prerequisites = { tech_ghost } }\n"})]
+    plan = repair(mods, cfg)
+    assert "tech_ghost" in plan.rationale["Bad"]
+
+
+def test_priority_is_user_authored_and_must_be_implemented():
+    """Guard: this test fails until the user writes priority(). That is intended."""
+    m = Mod(mod_id="i", descriptor="d", name="n", path="/tmp", archive=None,
+            supported_version="v4.4.*", dependencies=(), replace_paths=(),
+            tags=(), position=0, enabled=True)
+    d = Diagnosis(mod_name="n")
+    assert isinstance(priority(m, d), (int, float))
+
+
+def test_enabling_is_preferred_over_disabling(tmp_path):
+    """The live case: a disabled mod defines the key a live mod references.
+    Enabling adds content; disabling removes it. Enabling must win."""
+    cfg = cfg_for(tmp_path)
+    referencer = mk(tmp_path, "Referencer",
+                    {"common/b/b.txt": "x = { prerequisites = { tech_x } }\n"})
+    definer = mk(tmp_path, "Definer", {"common/technology/t.txt": "tech_x = {}\n"})
+    definer = replace(definer, enabled=False)
+    plan = repair([referencer, definer], cfg)
+    assert plan.enabled == ("Definer",)
+    assert plan.disabled == ()
+    assert "Definer" in plan.order
+
+
+def test_enable_that_does_not_help_is_reverted_and_not_retried(tmp_path):
+    """A candidate that fails to reduce the fatal count must not be kept,
+    and must not be reconsidered — that is what bounds the loop."""
+    cfg = cfg_for(tmp_path)
+    referencer = mk(tmp_path, "Referencer",
+                    {"common/b/b.txt": "x = { prerequisites = { tech_x } }\n"})
+    # Defines tech_x but drags in a NEW undefined key, so fatal count does not drop.
+    definer = mk(tmp_path, "Definer",
+                 {"common/technology/t.txt": "tech_x = {}\n",
+                  "common/c/c.txt": "y = { prerequisites = { tech_worse tech_worse2 } }\n"})
+    definer = replace(definer, enabled=False)
+    plan = repair([referencer, definer], cfg)
+    assert "Definer" not in plan.enabled
+    assert any("did not reduce" in v for v in plan.rationale.values())
+
+
+def test_disabled_mods_are_not_merged_into_the_working_set(tmp_path):
+    """repair() derives its working set from .enabled; a disabled mod must not
+    contribute files unless the loop deliberately enables it."""
+    cfg = cfg_for(tmp_path)
+    live = mk(tmp_path, "Live", {"common/technology/a.txt": "tech_a = {}\n"})
+    off = mk(tmp_path, "Off", {"common/b/b.txt": "x = { prerequisites = { tech_ghost } }\n"})
+    off = replace(off, enabled=False)
+    plan = repair([live, off], cfg)
+    assert plan.disabled == (), "the disabled mod's broken reference must not be seen"
+    assert plan.enabled == ()
+    assert set(plan.order) == {"Live"}

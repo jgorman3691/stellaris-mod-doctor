@@ -62,4 +62,5 @@ class Report:
 class Plan:
     order: tuple[str, ...]                  # mod names, load order
     disabled: tuple[str, ...]               # mod names turned off
+    enabled: tuple[str, ...] = ()      # mods this plan turns ON
     rationale: dict[str, str] = field(default_factory=dict)
