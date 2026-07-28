@@ -1723,7 +1723,10 @@ playset. But the launcher has two distinct notions of "owned but not active":
 the keys crashing the game — is class 2**, `status='ready_to_play'` on disk with zero
 playset rows. The tool could not see it at all.
 
-Totals: `mods` holds 421 rows; the active playset holds 175.
+Totals: `mods` holds 421 rows, but 4 are unloadable (2 `installation_failed` and 1
+`invalid_mod` with NULL `gameRegistryId`, 1 `unsubscribed` whose descriptor was deleted),
+so **417** resolve — matching the 417 `.mod` files on disk exactly. The active playset
+holds 175.
 
 **Changes required:**
 
