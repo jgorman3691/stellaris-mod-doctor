@@ -1,6 +1,7 @@
 from smd.config import Config
 from smd.model import Mod
 from smd.diagnose import diagnose, major_of
+from smd.overlay import VANILLA
 
 CFG = Config(user_dir=".", game_dir=".", playset_id="x", game_version="4.4.6",
              anchors=frozenset(), fatal_fields=("prerequisites",),
@@ -12,6 +13,7 @@ class FakeOverlay:
         self._f = files
         self.tree = {k: (v[0], None) for k, v in files.items()}
         self.nuked = {}
+        self.providers = {}
 
     def read(self, rel):
         return self._f[rel][1]
@@ -119,3 +121,40 @@ def test_dependent_count_counts_mods_naming_this_one():
     mods = [mk("UIOD"), mk("P1", dependencies=("UIOD",)), mk("P2", dependencies=("UIOD",))]
     rep = diagnose(ov, mods, CFG)
     assert rep.per_mod["UIOD"].dependent_count == 2
+
+
+def test_files_added_counts_paths_the_mod_introduced():
+    ov = FakeOverlay({"common/a/a.txt": ("ModA", "tech_x = {}\n")})
+    ov.providers = {"common/a/a.txt": ["ModA"]}
+    rep = diagnose(ov, [mk("ModA")], CFG)
+    assert rep.per_mod["ModA"].files_added == 1
+    assert rep.per_mod["ModA"].overrides_vanilla == 0
+
+
+def test_overriding_vanilla_is_counted_separately_from_adding():
+    """The signal that separates a replacement mod from an additive one."""
+    ov = FakeOverlay({"common/a/a.txt": ("ModA", "tech_x = {}\n")})
+    ov.providers = {"common/a/a.txt": [VANILLA, "ModA"]}
+    rep = diagnose(ov, [mk("ModA")], CFG)
+    assert rep.per_mod["ModA"].overrides_vanilla == 1
+    assert rep.per_mod["ModA"].files_added == 0
+
+
+def test_overriding_another_mod_is_counted_separately_from_vanilla():
+    ov = FakeOverlay({"common/a/a.txt": ("ModB", "tech_x = {}\n")})
+    ov.providers = {"common/a/a.txt": [VANILLA, "ModA", "ModB"]}
+    rep = diagnose(ov, [mk("ModA"), mk("ModB")], CFG)
+    assert rep.per_mod["ModB"].overrides_mod == 1
+    assert rep.per_mod["ModB"].overrides_vanilla == 0
+    assert rep.per_mod["ModA"].overrides_vanilla == 1
+
+
+def test_replace_path_count_and_load_position_are_recorded():
+    ov = FakeOverlay({})
+    ov.providers = {}
+    mods = [mk("First"), mk("Second", replace_paths=("common/technology",))]
+    rep = diagnose(ov, mods, CFG)
+    assert rep.per_mod["First"].load_position == 0
+    assert rep.per_mod["Second"].load_position == 1
+    assert rep.per_mod["Second"].replace_path_count == 1
+    assert rep.per_mod["First"].replace_path_count == 0

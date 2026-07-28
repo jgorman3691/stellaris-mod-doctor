@@ -5,6 +5,7 @@ import re
 
 from .config import Config
 from .model import DanglingRef, Diagnosis, Mod, Report
+from .overlay import VANILLA
 from .scriptdb import scan_definitions, scan_references
 
 _MAJOR = re.compile(r'v?(\d+)')
@@ -50,8 +51,22 @@ def diagnose(overlay, mods: list[Mod], cfg: Config) -> Report:
             if dep in dependents:
                 dependents[dep] += 1
 
+    # Structural profile: one pass over overlay.providers, not one pass per
+    # mod (that would be O(mods x paths) over thousands of paths).
+    files_added: dict[str, int] = {}
+    overrides_vanilla: dict[str, int] = {}
+    overrides_mod: dict[str, int] = {}
+    for providers in getattr(overlay, "providers", {}).values():
+        for i, name in enumerate(providers):
+            if i == 0:
+                files_added[name] = files_added.get(name, 0) + 1
+            elif providers[i - 1] == VANILLA:
+                overrides_vanilla[name] = overrides_vanilla.get(name, 0) + 1
+            else:
+                overrides_mod[name] = overrides_mod.get(name, 0) + 1
+
     per_mod: dict[str, Diagnosis] = {}
-    for m in mods:
+    for position, m in enumerate(mods):
         mod_major = major_of(m.supported_version)
         resolved = [d for d in m.dependencies if d in installed]
         per_mod[m.name] = Diagnosis(
@@ -63,6 +78,11 @@ def diagnose(overlay, mods: list[Mod], cfg: Config) -> Report:
             stale_patch=bool(m.dependencies) and not resolved,
             orphaned_deps=tuple(d for d in m.dependencies if d not in installed),
             dependent_count=dependents.get(m.name, 0),
+            files_added=files_added.get(m.name, 0),
+            overrides_vanilla=overrides_vanilla.get(m.name, 0),
+            overrides_mod=overrides_mod.get(m.name, 0),
+            replace_path_count=len(m.replace_paths),
+            load_position=position,
         )
 
     return Report(

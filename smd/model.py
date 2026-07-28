@@ -43,6 +43,16 @@ class Diagnosis:
     dependent_count: int = 0
     file_count: int = 0
 
+    # Structural profile, derived from Overlay. "How much" a mod breaks is
+    # len(fatal); these describe WHAT KIND of thing it is doing to the load
+    # order. A purely additive mod cannot break ordering -- there is nothing
+    # for the ordering to arbitrate.
+    files_added: int = 0          # paths this mod introduced (no prior provider)
+    overrides_vanilla: int = 0    # paths where it replaced vanilla's copy
+    overrides_mod: int = 0        # paths where it replaced another mod's copy
+    replace_path_count: int = 0   # directory-level replacements it declared
+    load_position: int = 0        # index in the resolved load order
+
 
 @dataclass(frozen=True)
 class Report:
