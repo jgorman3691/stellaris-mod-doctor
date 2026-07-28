@@ -5,7 +5,7 @@ from smd.scriptdb import strip_comments, scan_definitions, scan_references
 
 CFG = Config(user_dir=".", game_dir=".", playset_id="x", game_version="4.4.6",
              anchors=frozenset(), fatal_fields=("prerequisites",),
-             fatal_scalar_fields=("technology",))
+             fatal_scalar_fields=("has_technology", "technology"))
 
 
 class FakeOverlay:
@@ -77,4 +77,38 @@ def test_multiline_prerequisites_block():
 def test_commented_reference_is_ignored():
     ov = FakeOverlay({"common/b/b.txt": (
         "ModE", "x = {\n prerequisites = { tech_a } # prerequisites = { tech_ghost }\n}\n")})
+    assert {r[0] for r in scan_references(ov, CFG)} == {"tech_a"}
+
+
+def test_nested_braces_do_not_leak_trigger_syntax_as_tech_keys():
+    """Lazy `{(.*?)}` truncates at the first `}` and emits OR/has_technology/yes."""
+    ov = FakeOverlay({"common/b/b.txt": (
+        "ModB", "x = {\n prerequisites = { OR = { has_technology = tech_a } }\n}\n")})
+    assert {r[0] for r in scan_references(ov, CFG)} == {"tech_a"}
+
+
+def test_has_technology_scalar_is_captured():
+    """The construct that actually crashes the live game."""
+    ov = FakeOverlay({"common/b/b.txt": (
+        "ModB", "x = { potential = { has_technology = tech_agrarian_goods } }\n")})
+    refs = scan_references(ov, CFG)
+    assert ("tech_agrarian_goods", "common/b/b.txt", "ModB", "has_technology") in refs
+
+
+def test_inline_script_parameters_are_not_treated_as_keys():
+    ov = FakeOverlay({"common/b/b.txt": (
+        "ModB", "x = { prerequisites = { $PREREQUISITES$ tech_real } }\n")})
+    assert {r[0] for r in scan_references(ov, CFG)} == {"tech_real"}
+
+
+def test_inline_scripts_directory_is_skipped_entirely():
+    ov = FakeOverlay({"common/inline_scripts/t.txt": (
+        "ModB", "x = { prerequisites = { tech_template_$TIER$ } }\n")})
+    assert scan_references(ov, CFG) == []
+    assert scan_definitions(ov) == {}
+
+
+def test_boolean_literals_are_not_tech_keys():
+    ov = FakeOverlay({"common/b/b.txt": (
+        "ModB", "x = { prerequisites = { always = yes tech_a } }\n")})
     assert {r[0] for r in scan_references(ov, CFG)} == {"tech_a"}

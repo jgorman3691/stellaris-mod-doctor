@@ -17,6 +17,12 @@ from .config import Config
 # never participates in the match. A `^`-anchored pattern would silently drop the
 # first definition of every BOM'd file -- 84 such files exist in vanilla alone.
 _IDENT = re.compile(r'[A-Za-z_][\w.\-]*')
+_BOOL = frozenset({"yes", "no"})
+
+# common/inline_scripts/ holds templates whose $PARAM$ placeholders the game
+# resolves at load time (via `@inline_script`). Scanning them yields phantom
+# keys that never appear in any concrete script -- skip the directory whole.
+_INLINE_SCRIPTS = "common/inline_scripts/"
 
 
 def strip_comments(text: str) -> str:
@@ -58,11 +64,38 @@ def _depth_zero_definitions(text: str) -> list[str]:
     return keys
 
 
+def _balanced(text: str, start: int) -> tuple[str, int]:
+    """Contents of the {...} whose opening brace is at text[start]."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i], i
+    return text[start + 1:], len(text)
+
+
+def _refs_in_block(block: str) -> list[str]:
+    """Identifiers in VALUE position: not a key, not yes/no, not a $macro$."""
+    out = []
+    for m in _IDENT.finditer(block):
+        if block[m.end():].lstrip().startswith('='):   # it's a key
+            continue
+        if m.group(0) in _BOOL:
+            continue
+        if block[max(0, m.start() - 1):m.start()] == '$' or block[m.end():m.end() + 1] == '$':
+            continue
+        out.append(m.group(0))
+    return out
+
+
 def scan_definitions(overlay) -> dict[str, str]:
     """key -> name of the mod whose winning file defines it."""
     defs: dict[str, str] = {}
     for rel in overlay.tree:
-        if not rel.startswith("common/"):
+        if not rel.startswith("common/") or rel.startswith(_INLINE_SCRIPTS):
             continue
         text = strip_comments(overlay.read(rel))
         for key in _depth_zero_definitions(text):
@@ -74,7 +107,7 @@ def scan_references(overlay, cfg: Config) -> list[tuple[str, str, str, str]]:
     """(key, relpath, provider, field) for every fatal-class reference."""
     refs: list[tuple[str, str, str, str]] = []
     block_res = {
-        f: re.compile(re.escape(f) + r'\s*=\s*\{(.*?)\}', re.S)
+        f: re.compile(r'(?<![\w.\-])' + re.escape(f) + r'\s*=\s*')
         for f in cfg.fatal_fields
     }
     scalar_res = {
@@ -83,15 +116,21 @@ def scan_references(overlay, cfg: Config) -> list[tuple[str, str, str, str]]:
     }
 
     for rel in overlay.tree:
-        if not rel.startswith("common/"):
+        if not rel.startswith("common/") or rel.startswith(_INLINE_SCRIPTS):
             continue
         text = strip_comments(overlay.read(rel))
         provider = overlay.winner(rel)
         for fname, rx in block_res.items():
             for m in rx.finditer(text):
-                for ident in _IDENT.findall(m.group(1)):
+                i = text.find('{', m.end())
+                if i < 0 or i - m.end() > 3:
+                    continue
+                block, _ = _balanced(text, i)
+                for ident in _refs_in_block(block):
                     refs.append((ident, rel, provider, fname))
         for fname, rx in scalar_res.items():
             for m in rx.finditer(text):
+                if text[m.end(1):m.end(1) + 1] == '$':
+                    continue
                 refs.append((m.group(1), rel, provider, fname))
     return refs
