@@ -110,6 +110,16 @@ playsets_mods(playsetId char(36), modId char(36), enabled boolean, position INTE
 
 Load order is `ORDER BY position` over rows with `enabled=1`.
 
+Two properties of the live data constrain the reader and writer:
+
+- **`mods.name` is NULL for every row.** Human-readable names exist only in the `.mod`
+  descriptors. The join key from sqlite to descriptor (and to `dlc_load.json`) is
+  `mods.gameRegistryId`, e.g. `"mod/ugc_1595876588.mod"`.
+- **`position` is sparse.** The 50 enabled mods occupy positions 0–173 across 175 rows;
+  disabled mods are interleaved. The writer must rewrite positions across **all** rows
+  of the playset, not just the enabled subset, or the disabled mods' relative order is
+  scrambled.
+
 ### 3.3 `mods_dependencies` is empty
 
 The table exists and contains **0 rows**. The launcher never populated it. All
@@ -178,6 +188,17 @@ class Mod:
 
 **Does:** given an ordered enabled list, produce the merged virtual file tree and the
 collision map.
+
+**Mod content lives in one of two forms** and both must be readable, behind a single
+`ModSource` interface:
+
+- a **directory** (`path=` in the descriptor) — the common case;
+- a **zip archive** (`archive=` in the descriptor) — 1 of the 50 enabled mods
+  (`Hypothetical Stellar Energy`).
+
+This is not cosmetic. If the overlay cannot read an archive, that mod's definitions
+appear absent, which can produce a **false FATAL** and cause the autopilot to disable an
+innocent mod. `ModSource` must be implemented and tested before the merge logic.
 
 Two merge mechanisms, applied in order:
 
