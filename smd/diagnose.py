@@ -26,11 +26,20 @@ def diagnose(overlay, mods: list[Mod], cfg: Config) -> Report:
     # Blame comes from the reference tuple's provider -- the mod whose winning
     # file contains the reference -- never from scan_definitions' provider,
     # which is only meaningful for membership testing (`if key not in defs`).
-    fatal = tuple(
-        DanglingRef(key=key, file=rel, provider=provider, field=field)
-        for key, rel, provider, field in refs
-        if key not in defs
-    )
+    #
+    # Single pass over refs also credits provides_resolved: for a reference
+    # that DOES resolve, the mod that defines the key gets credit for
+    # satisfying it -- unless the definer is also the referencer, since a mod
+    # referencing its own definitions supplies nothing to anyone else.
+    fatal_list: list[DanglingRef] = []
+    provides_resolved: dict[str, int] = {}
+    for key, rel, provider, field in refs:
+        definer = defs.get(key)
+        if definer is None:
+            fatal_list.append(DanglingRef(key=key, file=rel, provider=provider, field=field))
+        elif definer != provider:
+            provides_resolved[definer] = provides_resolved.get(definer, 0) + 1
+    fatal = tuple(fatal_list)
 
     # Fatal-class references that resolved correctly. This is NOT the game's
     # "cosmetic" error count -- computing that would need a general Clausewitz
@@ -83,6 +92,7 @@ def diagnose(overlay, mods: list[Mod], cfg: Config) -> Report:
             overrides_mod=overrides_mod.get(m.name, 0),
             replace_path_count=len(m.replace_paths),
             load_position=position,
+            provides_resolved=provides_resolved.get(m.name, 0),
         )
 
     return Report(

@@ -34,7 +34,8 @@
         "files_added": 1.0,
         "overrides_vanilla": 0.0,
         "overrides_mod": 0.0,
-        "replace_path_count": 0.0
+        "replace_path_count": 0.0,
+        "provides_resolved": 3.0
       }
     },
     "Modded Secondary": {
@@ -49,7 +50,8 @@
         "files_added": 0.2,
         "overrides_vanilla": 0.0,
         "overrides_mod": 0.0,
-        "replace_path_count": -1.0
+        "replace_path_count": -1.0,
+        "provides_resolved": 2.0
       }
     },
     "Initial New playset": {
@@ -64,7 +66,8 @@
         "files_added": 1.0,
         "overrides_vanilla": 0.0,
         "overrides_mod": 0.0,
-        "replace_path_count": 0.0
+        "replace_path_count": 0.0,
+        "provides_resolved": 3.0
       }
     }
   }

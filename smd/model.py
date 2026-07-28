@@ -53,6 +53,10 @@ class Diagnosis:
     replace_path_count: int = 0   # directory-level replacements it declared
     load_position: int = 0        # index in the resolved load order
 
+    provides_resolved: int = 0    # references BY OTHER MODS satisfied by this mod's
+                                  # definitions. The counterweight to fatal_count:
+                                  # what breaks if this mod is removed.
+
 
 @dataclass(frozen=True)
 class Report:

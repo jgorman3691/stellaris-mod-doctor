@@ -158,3 +158,42 @@ def test_replace_path_count_and_load_position_are_recorded():
     assert rep.per_mod["Second"].load_position == 1
     assert rep.per_mod["Second"].replace_path_count == 1
     assert rep.per_mod["First"].replace_path_count == 0
+
+
+# --- provides_resolved --------------------------------------------------------
+
+def test_provides_resolved_credits_the_definer_not_the_referencer():
+    ov = FakeOverlay({
+        "common/technology/t.txt": ("A", "tech_x = {}\n"),
+        "common/b/b.txt": ("B", "x = { prerequisites = { tech_x } }\n"),
+    })
+    rep = diagnose(ov, [mk("A"), mk("B")], CFG)
+    assert rep.per_mod["A"].provides_resolved == 1
+    assert rep.per_mod["B"].provides_resolved == 0
+
+
+def test_provides_resolved_ignores_self_references():
+    """A mod that both defines and references the same key supplies nothing
+    to anyone else -- it must not inflate its own score."""
+    ov = FakeOverlay({
+        "common/technology/t.txt": ("A", "tech_x = {}\n"
+                                          "y = { prerequisites = { tech_x } }\n"),
+    })
+    rep = diagnose(ov, [mk("A")], CFG)
+    assert rep.per_mod["A"].provides_resolved == 0
+
+
+def test_unresolved_references_credit_nobody():
+    ov = FakeOverlay({"common/b/b.txt": ("B", "x = { prerequisites = { tech_ghost } }\n")})
+    rep = diagnose(ov, [mk("B")], CFG)
+    assert rep.per_mod["B"].provides_resolved == 0
+
+
+def test_provides_resolved_counts_every_satisfied_reference():
+    ov = FakeOverlay({
+        "common/technology/t.txt": ("A", "tech_x = {}\n"),
+        "common/b/b.txt": ("B", "x = { prerequisites = { tech_x } }\n"),
+        "common/c/c.txt": ("C", "y = { prerequisites = { tech_x } }\n"),
+    })
+    rep = diagnose(ov, [mk("A"), mk("B"), mk("C")], CFG)
+    assert rep.per_mod["A"].provides_resolved == 2

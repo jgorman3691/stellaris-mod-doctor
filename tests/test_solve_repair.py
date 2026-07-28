@@ -2,7 +2,7 @@ import pytest
 from dataclasses import replace
 
 from smd.config import Config
-from smd.model import Mod, Diagnosis
+from smd.model import Mod, Diagnosis, DanglingRef
 from smd.solve import repair, priority
 
 
@@ -104,12 +104,16 @@ def test_enabling_is_preferred_over_disabling(tmp_path):
 
 
 def test_enable_that_locally_worsens_is_still_taken_by_the_closure(tmp_path):
-    """REWRITTEN for 11D: the revert-if-worse guard is gone. A candidate that
-    fixes one key but drags in new undefined ones is still enabled by the
-    closure -- traversing a locally-worse state is the point. Nothing else in
-    the library supplies the new keys, so phase 2 ends up disabling the mod
-    that introduced them, but `Definer` must still appear in plan.enabled:
-    the closure attempted it."""
+    """REWRITTEN for 11D, then again for the alternation follow-on. The
+    revert-if-worse guard is gone: a candidate that fixes one key but drags
+    in new undefined ones is still enabled by the closure -- traversing a
+    locally-worse state is the point (`__rejected_enable__`/"did not reduce"
+    no longer exists). Nothing else in the library supplies the new key, so
+    the alternation eventually disables `Definer` again, and since it started
+    disabled, that nets to NO CHANGE: `Definer` ends up in NEITHER
+    plan.enabled NOR plan.disabled. `Referencer` -- which started enabled and
+    has no other way to get tech_x -- is the one that ends up genuinely
+    disabled."""
     cfg = cfg_for(tmp_path)
     referencer = mk(tmp_path, "Referencer",
                     {"common/b/b.txt": "x = { prerequisites = { tech_x } }\n"})
@@ -119,8 +123,11 @@ def test_enable_that_locally_worsens_is_still_taken_by_the_closure(tmp_path):
                   "common/c/c.txt": "y = { prerequisites = { tech_worse tech_worse2 } }\n"})
     definer = replace(definer, enabled=False)
     plan = repair([referencer, definer], cfg)
-    assert "Definer" in plan.enabled
-    assert not any("did not reduce" in v for v in plan.rationale.values())
+    assert "Definer" not in plan.enabled
+    assert "Definer" not in plan.disabled
+    assert "Definer" in plan.rationale, "the attempt is still recorded"
+    assert plan.disabled == ("Referencer",)
+    assert set(plan.enabled) & set(plan.disabled) == set()
 
 
 def test_disabled_mods_are_not_merged_into_the_working_set(tmp_path):
@@ -182,15 +189,44 @@ def test_single_candidate_population_no_div_by_zero(tmp_path):
             supported_version="v4.4.*", dependencies=(), replace_paths=(),
             tags=(), position=0, enabled=True)
     d = _diag("Solo", files_added=42, overrides_vanilla=3, overrides_mod=2,
-              replace_path_count=1, dependent_count=2)
+              replace_path_count=1, dependent_count=2, provides_resolved=5)
     cfg = cfg_for(tmp_path, weights={
         "override_ratio": -3.0, "files_added": 1.0, "dependent_count": 1.5,
         "fatal_count": -1.0, "stale_version": -2.0, "stale_patch": -2.0,
         "overrides_vanilla": 0.0, "overrides_mod": 0.0, "replace_path_count": -1.0,
+        "provides_resolved": 3.0,
     })
     score = priority(m, d, cfg, [d])
     assert score == 0.0
     assert isinstance(score, float)
+
+
+def test_a_net_provider_outranks_a_net_consumer(tmp_path):
+    """The 11D follow-on's motivating case: a mod that carries one fatal
+    reference but satisfies several for others (the Expanded Governments
+    shape) must outrank a mod that carries FEWER fatal references and
+    satisfies none. On fatal_count alone the consumer would win (0 < 1);
+    provides_resolved is what flips it. Constructed so the assertion
+    genuinely fails if provides_resolved is dropped from the weights."""
+    provider = Mod(mod_id="p", descriptor="d", name="Provider", path="/tmp", archive=None,
+                   supported_version="v4.4.*", dependencies=(), replace_paths=(),
+                   tags=(), position=0, enabled=True)
+    consumer = Mod(mod_id="c", descriptor="d", name="Consumer", path="/tmp", archive=None,
+                   supported_version="v4.4.*", dependencies=(), replace_paths=(),
+                   tags=(), position=0, enabled=True)
+    one_fatal = (DanglingRef(key="k1", file="common/x/x.txt", provider="Provider",
+                              field="prerequisites"),)
+    d_provider = _diag("Provider", fatal=one_fatal, provides_resolved=5)
+    d_consumer = _diag("Consumer", fatal=(), provides_resolved=0)
+    pop = [d_provider, d_consumer]
+
+    cfg = cfg_for(tmp_path, weights={"fatal_count": -1.0, "provides_resolved": 3.0})
+    assert priority(provider, d_provider, cfg, pop) > priority(consumer, d_consumer, cfg, pop)
+
+    # Same diagnoses, provides_resolved dropped from the weights: the
+    # ranking flips back to what fatal_count alone would say.
+    cfg_without = cfg_for(tmp_path, weights={"fatal_count": -1.0})
+    assert priority(provider, d_provider, cfg_without, pop) < priority(consumer, d_consumer, cfg_without, pop)
 
 
 def test_closure_traverses_locally_worse_state(tmp_path):
@@ -246,9 +282,87 @@ def test_max_enables_stops_the_closure_and_records_the_bound(tmp_path):
 
     plan = repair([a, b, c, d], cfg)
     assert "D" not in plan.enabled
+    assert "D" not in plan.disabled, "D was never a candidate that got applied at all"
     assert "__enable_bound__" in plan.rationale
     assert "2" in plan.rationale["__enable_bound__"]
-    assert "B" in plan.enabled and "C" in plan.enabled
+    # B and C were attempted (the bound blocked D, not them) -- the attempt
+    # is on record even though C's own residual key (k3) is unresolvable
+    # once D is out of reach, so the alternation eventually backs both out
+    # again (net: no change from their original disabled state).
+    assert "B" in plan.rationale and "C" in plan.rationale
+    assert set(plan.enabled) & set(plan.disabled) == set()
+
+
+# --- alternation to a joint fixpoint (11D follow-on) --------------------------
+
+def test_disabling_reopens_keys_and_the_closure_re_runs(tmp_path):
+    """Disabling a mod removes every arrow through it, which can re-open a
+    resolved key and make a different disabled mod newly worth enabling. A
+    single non-alternating pass cannot see this. A references k1. X defines
+    k1 but also carries an unresolvable reference (k_bad, nothing supplies
+    it), so X is doomed to be disabled once the closure reaches it. Z is a
+    second, clean definer of k1 that the closure only reaches AFTER X is
+    disabled and k1 re-opens. Without re-running the closure, A would be
+    left broken (or sacrificed) even though a perfectly good supplier (Z)
+    was sitting right there, disabled, the whole time."""
+    cfg = cfg_for(tmp_path)
+    a = mk(tmp_path, "A", {"common/b/b.txt": "x = { prerequisites = { k1 } }\n"})
+    x = mk(tmp_path, "X",
+           {"common/technology/x.txt": "k1 = {}\n",
+            "common/c/c.txt": "y = { prerequisites = { k_bad } }\n"})
+    x = replace(x, enabled=False)
+    z = mk(tmp_path, "Z", {"common/technology/z.txt": "k1 = {}\n"})
+    z = replace(z, enabled=False)
+
+    plan = repair([a, x, z], cfg)
+    assert "Z" in plan.enabled, "the re-run closure must discover Z once X reopens k1"
+    assert plan.disabled == (), "A must survive -- Z rescues it, it never needed sacrificing"
+    assert "X" not in plan.enabled and "X" not in plan.disabled, (
+        "X was tried and reverted -- net unchanged from its original disabled state"
+    )
+
+
+def test_a_mod_disabled_by_phase_two_is_never_re_enabled(tmp_path):
+    """never_enable is the monotone quantity that makes alternation
+    terminate. X is the ONLY mod in the whole library that defines k1, and
+    two live mods (A, A2) need it. X also carries its own unresolvable
+    reference, so it gets disabled once. Even though k1 is still needed
+    afterward -- X is still, structurally, the only possible fix -- the
+    algorithm must never reconsider it: it sacrifices A and A2 instead of
+    resurrecting X. (If X were ever re-added, this run would oscillate
+    forever; the test completing at all is part of the proof.)"""
+    cfg = cfg_for(tmp_path)
+    a = mk(tmp_path, "A", {"common/a/a.txt": "p = { prerequisites = { k1 } }\n"})
+    a2 = mk(tmp_path, "A2", {"common/a2/a2.txt": "q = { prerequisites = { k1 } }\n"})
+    x = mk(tmp_path, "X",
+           {"common/technology/x.txt": "k1 = {}\n",
+            "common/c/c.txt": "y = { prerequisites = { k_bad } }\n"})
+    x = replace(x, enabled=False)
+
+    plan = repair([a, a2, x], cfg)
+    assert "X" not in plan.enabled
+    assert "X" not in plan.disabled
+    assert sorted(plan.disabled) == ["A", "A2"], (
+        "with X permanently excluded, both referencers are sacrificed instead"
+    )
+
+
+def test_alternation_reaches_a_joint_fixpoint_not_a_contradictory_plan(tmp_path):
+    """The regression that motivated this whole change: no mod may appear in
+    BOTH plan.enabled and plan.disabled. Reuses the Definer/Referencer shape
+    that, under the pre-alternation (or pre-net-diff) code, produced exactly
+    that contradiction -- Definer enabled by the closure, then disabled again
+    for its own unresolvable residual key."""
+    cfg = cfg_for(tmp_path)
+    referencer = mk(tmp_path, "Referencer",
+                    {"common/b/b.txt": "x = { prerequisites = { tech_x } }\n"})
+    definer = mk(tmp_path, "Definer",
+                 {"common/technology/t.txt": "tech_x = {}\n",
+                  "common/c/c.txt": "y = { prerequisites = { tech_worse } }\n"})
+    definer = replace(definer, enabled=False)
+
+    plan = repair([referencer, definer], cfg)
+    assert set(plan.enabled) & set(plan.disabled) == set()
 
 
 def test_degenerate_signal_contributes_zero_even_with_nonzero_weight(tmp_path):
